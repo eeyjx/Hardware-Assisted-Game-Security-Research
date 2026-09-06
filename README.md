@@ -1,6 +1,6 @@
 # Hardware-Assisted Game Security Research
 
-This repository archives the source code for an undergraduate thesis on game security, process-memory analysis, and visualization.
+This repository archives the source code for a postgraduate thesis on game security, process-memory analysis, and visualization.
 
 ## Repository layout
 
