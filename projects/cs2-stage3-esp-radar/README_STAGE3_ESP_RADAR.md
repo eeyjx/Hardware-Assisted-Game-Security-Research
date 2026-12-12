@@ -39,19 +39,6 @@ bundle or web server is required.
 - `external-cheat-base/src/main.cpp`
 - `external-cheat-base/src/features/menu.hpp`
 
-## Removed
-- `src/features/aimbot.cpp`
-- `src/features/aimbot.hpp`
-- Aimbot and Triggerbot runtime configuration
-- Aimbot/Triggerbot menu pages and hotkeys
-- Aimbot/Triggerbot initialization/update calls
-- Aimbot FOV-circle rendering
-- Aimbot-only target-data sampling branches
-- Bomb Timer configuration, countdown sampling and overlay rendering
-- Embedded Web Radar HTTP/WebSocket service
-- Public Relay publishing and Radar snapshot recording
-- Web Radar JSON serialization and CivetWeb build/link dependencies
-
 ## Build structure
 Open `Stage3_ESP_Radar.sln` in Visual Studio. The C++ project retains the
 required native dependencies and build configuration. MSBuild copies `SDL2.dll`
