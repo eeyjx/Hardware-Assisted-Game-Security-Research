@@ -182,5 +182,3 @@ Enter `help` to list every command, including the scanner commands. The legacy `
 - Teleportation and flight validation prove only that the local client call chain and state changed. They do not claim to bypass network or server checks.
 - Do not use this framework against processes you do not own, in online matches, or on systems where you lack authorization.
 - Record original values before making changes. Restore them with `fly off`, the original coordinates, and `shutdown-dll`.
-
-For detailed principles, error codes, complete reproduction steps, and measured output, see [FINAL_TUTORIAL_ZH.md](FINAL_TUTORIAL_ZH.md) and [VERIFICATION_20260812.md](VERIFICATION_20260812.md).
