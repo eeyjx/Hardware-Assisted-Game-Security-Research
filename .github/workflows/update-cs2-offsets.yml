@@ -35,12 +35,15 @@ jobs:
             if ((Get-Item $out).Length -lt 100) { throw "$file looks unexpectedly small" }
           }
 
-          git diff --quiet -- $genDir
-          if ($LASTEXITCODE -eq 0) {
-            "changed=false" >> $env:GITHUB_OUTPUT
-          } else {
+          $changedFiles = git diff --ignore-cr-at-eol --name-only -- $genDir
+          if ($changedFiles) {
+            Write-Host "Detected offset changes:`n$changedFiles"
             "changed=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "Offsets are already up to date."
+            "changed=false" >> $env:GITHUB_OUTPUT
           }
+          exit 0
 
       - name: Verify Stage 3 build with new offsets
         if: steps.fetch.outputs.changed == 'true'
@@ -60,5 +63,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add projects/cs2-stage3-esp-radar/external-cheat-base/generated/
-          git commit -m "chore(offsets): sync cs2-dumper @$shortSha"
-          git push
+          $staged = git diff --cached --name-only
+          if ($staged) {
+            git commit -m "chore(offsets): sync cs2-dumper @$shortSha"
+            git push
+          } else {
+            Write-Host "Nothing to commit after line-ending normalization."
+          }
+          exit 0
