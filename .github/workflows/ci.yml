@@ -112,7 +112,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: projects/cs2-stage3-esp-radar/radar-relay/go.mod
+          go-version: '1.26.x'
+          cache: false
 
       - run: go vet -mod=vendor ./...
       - run: go test -mod=vendor -race ./...
