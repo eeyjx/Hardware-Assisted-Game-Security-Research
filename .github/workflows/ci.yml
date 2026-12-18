@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  # 1. cs2-dumper-cpp-standalone compile + CTest unit test
+  cs2-dumper-cpp:
+    name: Build & Test cs2-dumper-cpp
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: projects/cs2-dumper-cpp-standalone
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DBUILD_TESTING=ON
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  # 2. pwnie-island-research
+  pwnie-island-mingw32:
+    name: Build pwnie-island-research (MinGW32)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: projects/pwnie-island-research
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: true
+          install: >-
+            git
+            mingw-w64-i686-toolchain
+            mingw-w64-i686-cmake
+            mingw-w64-i686-ninja
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+  # 3. Stage 3 C++ regression tests + Windows Release|x64 
+  stage3-cpp-windows:
+    name: Build & Test Stage 3 ESP/Radar (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Compile & Run C++ Regression Tests
+        working-directory: projects/cs2-stage3-esp-radar
+        shell: cmd
+        run: |
+          mkdir build-tests
+          cl /nologo /std:c++20 /EHsc /W4 /I external-cheat-base\src tests\local_radar_model_tests.cpp /Fe:build-tests\local_radar_model_tests.exe
+          cl /nologo /std:c++20 /EHsc /W4 /I external-cheat-base\src tests\runtime_timing_tests.cpp /Fe:build-tests\runtime_timing_tests.exe
+          cl /nologo /std:c++20 /EHsc /W4 /I external-cheat-base\src tests\viewport_math_tests.cpp /Fe:build-tests\viewport_math_tests.exe
+          build-tests\local_radar_model_tests.exe
+          build-tests\runtime_timing_tests.exe
+          build-tests\viewport_math_tests.exe
+
+      - name: Build Stage3_ESP_Radar.sln (Release | x64)
+        working-directory: projects/cs2-stage3-esp-radar
+        run: msbuild Stage3_ESP_Radar.sln /p:Configuration=Release /p:Platform=x64 /m
+
+  # 4. Stage 3 Web Radar 
+  stage3-web-radar:
+    name: Test & Build Web Radar
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/cs2-stage3-esp-radar/web-radar
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/cs2-stage3-esp-radar/web-radar/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: node scripts/validate-bundle.mjs dist
+
+  # 5. Stage 3 Go Radar Relay
+  stage3-relay-go:
+    name: Test & Vet Go Radar Relay
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/cs2-stage3-esp-radar/radar-relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: projects/cs2-stage3-esp-radar/radar-relay/go.mod
+
+      - run: go vet -mod=vendor ./...
+      - run: go test -mod=vendor -race ./...
+
+      - name: Vulnerability Check (govulncheck)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  # 6. Stage 3 Relay Docker
+  stage3-relay-docker:
+    name: Build Relay Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -f projects/cs2-stage3-esp-radar/radar-relay/Dockerfile \
+            projects/cs2-stage3-esp-radar
