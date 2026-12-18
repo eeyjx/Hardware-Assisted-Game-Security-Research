@@ -1,3 +1,8 @@
+[![CI](https://github.com/eeyjx/Hardware-Assisted-Game-Security-Research/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eeyjx/Hardware-Assisted-Game-Security-Research/actions/workflows/ci.yml)
+[![Update CS2 Offset Files](https://github.com/eeyjx/Hardware-Assisted-Game-Security-Research/actions/workflows/update-cs2-offsets.yml/badge.svg)](https://github.com/eeyjx/Hardware-Assisted-Game-Security-Research/actions/workflows/update-cs2-offsets.yml)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)
+![C++](https://img.shields.io/badge/C%2B%2B-17%20%2F%2020-blue)
 # Hardware-Assisted Game Security Research
 
 This repository archives the source code for a postgraduate thesis on game security, process-memory analysis, and visualization.
