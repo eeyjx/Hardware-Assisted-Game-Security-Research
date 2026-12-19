@@ -74,8 +74,8 @@ int main() {
     const auto info = read_all(dir / "info.json");
     assert(info.find("424242") != std::string::npos);
     const auto schema_json = read_all(dir / "client_dll.json");
-    assert(schema_json.find("\\\"C_Test\\\"") != std::string::npos);
-    assert(schema_json.find("\\\"m_value\\\": 32") != std::string::npos);
+    assert(schema_json.find("\"C_Test\"") != std::string::npos);
+    assert(schema_json.find("\"m_value\": 32") != std::string::npos);
     const auto hpp = read_all(dir / "client_dll.hpp");
     assert(hpp.find("inline constexpr std::ptrdiff_t m_value = 0x20;") != std::string::npos);
     assert(hpp.find("Invalid = 0xFFFFFFFF,") != std::string::npos);
