@@ -33,7 +33,7 @@ struct Args {
 [[noreturn]] void usage(int code) {
     std::ostream& out = code == 0 ? std::cout : std::cerr;
     out <<
-        "cs2-dumper-cpp-standalone 1.0.0\n"
+        "cs2-dumper-cpp-standalone 1.0.1\n"
         "Self-contained C++20 runtime analyzer for Source 2 process data.\n\n"
         "Usage: cs2-dumper [OPTIONS]\n\n"
         "Options:\n"
@@ -74,7 +74,7 @@ Args parse_args(int argc, char** argv) {
         const std::string arg = argv[i];
         if (arg == "-h" || arg == "--help") usage(0);
         if (arg == "-V" || arg == "--version") {
-            std::cout << "cs2-dumper-cpp-standalone 1.0.0\n";
+            std::cout << "cs2-dumper-cpp-standalone 1.0.1\n";
             std::exit(0);
         }
         if (arg == "-f" || arg == "--file-types") args.file_types = split_types(take_value(i, argc, argv, arg));
