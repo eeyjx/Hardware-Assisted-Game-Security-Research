@@ -25,6 +25,7 @@ endif()
 
 add_executable(cs2-dumper src/main.cpp)
 target_link_libraries(cs2-dumper PRIVATE cs2dumper_core)
+target_compile_definitions(cs2-dumper PRIVATE CS2DUMPER_VERSION="${PROJECT_VERSION}")
 
 add_custom_command(TARGET cs2-dumper POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
