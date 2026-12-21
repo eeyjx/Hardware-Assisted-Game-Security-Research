@@ -802,7 +802,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         file_types=args.file_types,
         warmup=args.warmup,
         runs=args.runs,
-        out_dir=Path(args.out_dir),
+        out_dir=Path(args.out_dir).resolve(),
         skip_parity=args.skip_parity,
         timeout_s=args.timeout,
     )

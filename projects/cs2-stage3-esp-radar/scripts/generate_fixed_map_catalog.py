@@ -22,7 +22,7 @@ from typing import NoReturn
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST = REPOSITORY_ROOT / "web-radar/public/maps/manifest.json"
+DEFAULT_MANIFEST = REPOSITORY_ROOT / "assets/maps/manifest.json"
 DEFAULT_OUTPUT = (
     REPOSITORY_ROOT
     / "external-cheat-base/src/core/game/fixed_map_catalog.hpp"

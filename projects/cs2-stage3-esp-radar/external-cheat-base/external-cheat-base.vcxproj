@@ -101,6 +101,7 @@
     <ClInclude Include="src\core\game\radar_player_sample.hpp" />
     <ClInclude Include="src\core\memory\game_layout.hpp" />
     <ClInclude Include="src\core\memory\memory.hpp" />
+    <ClInclude Include="src\core\metrics_exporter.hpp" />
     <ClInclude Include="src\core\performance_metrics.hpp" />
     <ClInclude Include="src\core\renderer\sdl_renderer.h" />
     <ClInclude Include="src\core\renderer\viewport_math.hpp" />
@@ -143,9 +144,8 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="CopyRuntimeAssets" AfterTargets="Build">
     <ItemGroup>
-      <!-- Local Radar consumes only the authoritative map assets. Copying
-           directly from public/maps removes the Vite/Web build dependency. -->
-      <LocalRadarMapAsset Include="$(SolutionDir)web-radar\public\maps\**\*" />
+      <!-- Local Radar consumes only the authoritative map assets staged under assets/maps. -->
+      <LocalRadarMapAsset Include="$(SolutionDir)assets\maps\**\*" />
     </ItemGroup>
     <Copy SourceFiles="$(SolutionDir)external-cheat-base\vendor\SDL2\lib\x64\SDL2.dll"
           DestinationFiles="$(TargetDir)SDL2.dll"
@@ -154,7 +154,7 @@
          retired, then stage only the native Local Radar resources. -->
     <Delete Files="$(TargetDir)CIVETWEB-LICENSE.md"
             Condition="Exists('$(TargetDir)CIVETWEB-LICENSE.md')" />
-    <RemoveDir Directories="$(TargetDir)web-radar;$(TargetDir)local-radar" />
+    <RemoveDir Directories="$(TargetDir)local-radar" />
     <Copy SourceFiles="@(LocalRadarMapAsset)"
           DestinationFolder="$(TargetDir)local-radar\maps\%(RecursiveDir)"
           SkipUnchangedFiles="true" />

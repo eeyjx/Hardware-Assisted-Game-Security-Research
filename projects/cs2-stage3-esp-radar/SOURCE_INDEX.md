@@ -29,4 +29,4 @@
 - external-cheat-base/src/main.cpp
 
 ## Local Radar Map Assets
-- web-radar/public/maps/
+- assets/maps/

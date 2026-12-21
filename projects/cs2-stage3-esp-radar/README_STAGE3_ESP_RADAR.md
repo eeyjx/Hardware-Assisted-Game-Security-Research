@@ -30,9 +30,9 @@ health/equipment/distance/view-angle visual data and shared game snapshots.
 - `external-cheat-base/src/core/game/radar_player_sample.hpp`
 - `external-cheat-base/src/core/game/game_snapshot.hpp`
 
-The map images are sourced from `web-radar/public/maps/` during the build but
-are staged as native runtime assets under `local-radar/maps/`. No browser
-bundle or web server is required.
+The map images are stored under `assets/maps/` and staged during the build
+as native runtime assets under `local-radar/maps/`. No browser bundle or
+web server is required.
 
 ### 4. Renderer / application orchestration
 - `external-cheat-base/src/core/renderer/`

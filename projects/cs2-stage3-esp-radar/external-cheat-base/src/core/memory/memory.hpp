@@ -31,20 +31,52 @@ namespace memory
 	inline std::atomic<std::uint64_t> gReadBytesRequested{0};
 	inline std::atomic<std::uint64_t> gReadMetricsEpoch{1};
 
-	inline void RecordRead(size_t size, bool succeeded) noexcept
+	namespace detail
 	{
-		struct LocalAccumulator
+		struct LocalReadAccumulator
 		{
 			std::uint64_t epoch{};
 			std::uint64_t calls{};
 			std::uint64_t failures{};
 			std::uint64_t bytes{};
 		};
-		thread_local LocalAccumulator local;
+
+		inline LocalReadAccumulator& threadReadAccumulator() noexcept
+		{
+			thread_local LocalReadAccumulator local{};
+			return local;
+		}
+	}
+
+	inline void FlushReadMetrics() noexcept
+	{
+		auto& local = detail::threadReadAccumulator();
 		const std::uint64_t epoch = gReadMetricsEpoch.load(
 			std::memory_order_relaxed);
 		if (local.epoch != epoch) {
-			local = LocalAccumulator{epoch};
+			local = detail::LocalReadAccumulator{epoch};
+			return;
+		}
+		if (local.calls == 0) {
+			return;
+		}
+		gReadCalls.fetch_add(local.calls, std::memory_order_relaxed);
+		gReadFailures.fetch_add(
+			local.failures,
+			std::memory_order_relaxed);
+		gReadBytesRequested.fetch_add(
+			local.bytes,
+			std::memory_order_relaxed);
+		local = detail::LocalReadAccumulator{epoch};
+	}
+
+	inline void RecordRead(size_t size, bool succeeded) noexcept
+	{
+		auto& local = detail::threadReadAccumulator();
+		const std::uint64_t epoch = gReadMetricsEpoch.load(
+			std::memory_order_relaxed);
+		if (local.epoch != epoch) {
+			local = detail::LocalReadAccumulator{epoch};
 		}
 		++local.calls;
 		local.bytes += static_cast<std::uint64_t>(size);
@@ -52,14 +84,7 @@ namespace memory
 			++local.failures;
 		}
 		if (local.calls >= 256) {
-			gReadCalls.fetch_add(local.calls, std::memory_order_relaxed);
-			gReadFailures.fetch_add(
-				local.failures,
-				std::memory_order_relaxed);
-			gReadBytesRequested.fetch_add(
-				local.bytes,
-				std::memory_order_relaxed);
-			local = LocalAccumulator{epoch};
+			FlushReadMetrics();
 		}
 	}
 

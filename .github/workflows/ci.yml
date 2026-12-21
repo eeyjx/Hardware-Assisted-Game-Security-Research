@@ -97,64 +97,7 @@ jobs:
         working-directory: projects/cs2-stage3-esp-radar
         run: msbuild Stage3_ESP_Radar.sln /p:Configuration=Release /p:Platform=x64 /m
 
-  # 4. Stage 3 Web Radar 
-  stage3-web-radar:
-    name: Test & Build Web Radar
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: projects/cs2-stage3-esp-radar/web-radar
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: projects/cs2-stage3-esp-radar/web-radar/package-lock.json
-
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - run: node scripts/validate-bundle.mjs dist
-
-  # 5. Stage 3 Go Radar Relay
-  stage3-relay-go:
-    name: Test & Vet Go Radar Relay
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: projects/cs2-stage3-esp-radar/radar-relay
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-          cache: false
-
-      - run: go vet -mod=vendor ./...
-      - run: go test -mod=vendor -race ./...
-
-      - name: Vulnerability Check (govulncheck)
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
-
-  # 6. Stage 3 Relay Docker
-  stage3-relay-docker:
-    name: Build Relay Docker Image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build Docker image
-        run: |
-          docker build \
-            -f projects/cs2-stage3-esp-radar/radar-relay/Dockerfile \
-            projects/cs2-stage3-esp-radar
-
-  # 7. Experiment, drift & benchmark analysis scripts
+  # 4. Experiment, drift & benchmark analysis scripts
   experiment-scripts:
     name: Test Drift & Benchmark Analysis Scripts
     runs-on: windows-latest
@@ -163,7 +106,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: '3.11'
 
       - name: Run analyze_version_drift.py self-test
         run: python experiments/analyze_version_drift.py self-test

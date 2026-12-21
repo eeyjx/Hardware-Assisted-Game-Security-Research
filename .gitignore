@@ -28,6 +28,9 @@ Desktop.ini
 *.tlog
 *.lastbuildstate
 *.log
+__pycache__/
+*.pyc
+*.pyo
 
 # Local backups and IDE state
 **/backup_before_*/

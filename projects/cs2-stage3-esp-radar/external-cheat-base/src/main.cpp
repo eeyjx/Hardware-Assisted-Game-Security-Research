@@ -3,6 +3,7 @@
 #include "features/menu.hpp"
 #include "features/local_radar/local_fixed_radar.hpp"
 #include "core/diagnostics.hpp"
+#include "core/metrics_exporter.hpp"
 #include "core/performance_metrics.hpp"
 #include "core/runtime_timing.hpp"
 
@@ -11,6 +12,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <string>
 #include <thread>
 
 // #define SHOW_CONSOLE
@@ -74,6 +77,19 @@ namespace
         return false;
     }
 
+    std::string getArgumentValue(
+        int argc,
+        char* argv[],
+        const char* flag)
+    {
+        for (int index = 1; index + 1 < argc; ++index) {
+            if (_stricmp(argv[index], flag) == 0 && argv[index + 1]) {
+                return argv[index + 1];
+            }
+        }
+        return {};
+    }
+
     void showFatalError(const wchar_t* message)
     {
         diagnostics::log(message);
@@ -106,6 +122,16 @@ int main(int argc, char* argv[])
             L"CS2 ESP",
             MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
         return 0;
+    }
+
+    const std::string metricsJsonPath =
+        getArgumentValue(argc, argv, "--export-metrics");
+    const std::string metricsCsvPath =
+        getArgumentValue(argc, argv, "--export-metrics-csv");
+    std::string metricsBuildLabel =
+        getArgumentValue(argc, argv, "--build-label");
+    if (metricsBuildLabel.empty()) {
+        metricsBuildLabel = "unlabelled";
     }
 
     memory::SetWritesAllowed(
@@ -191,6 +217,10 @@ int main(int argc, char* argv[])
         std::atomic<bool> dataRunning{true};
         performance_metrics::resetSession();
         memory::ResetReadMetrics();
+        const std::string sessionStartedUtc =
+            metrics_exporter::currentUtcIso8601();
+        const auto sessionStartedSteady =
+            std::chrono::steady_clock::now();
         std::thread dataThread([&dataRunning]() {
             auto nextDataTime = std::chrono::steady_clock::now();
             int appliedSamplingRate = 0;
@@ -283,6 +313,7 @@ int main(int argc, char* argv[])
                     nextDataTime = now + dataInterval;
                 }
             }
+            memory::FlushReadMetrics();
         });
 
         auto nextRenderTime = std::chrono::steady_clock::now();
@@ -355,6 +386,49 @@ int main(int argc, char* argv[])
 
         dataRunning.store(false, std::memory_order_relaxed);
         dataThread.join();
+        memory::FlushReadMetrics();
+
+        if (!metricsJsonPath.empty() || !metricsCsvPath.empty()) {
+            const auto sessionEndedSteady = std::chrono::steady_clock::now();
+            metrics_exporter::SessionMetadata meta;
+            meta.buildLabel = metricsBuildLabel;
+            meta.acquisitionBackend = "win32_rpm";
+            meta.startedUtc = sessionStartedUtc;
+            meta.endedUtc = metrics_exporter::currentUtcIso8601();
+            meta.durationSeconds = std::chrono::duration<double>(
+                sessionEndedSteady - sessionStartedSteady).count();
+            meta.targetPid = static_cast<std::uint64_t>(esp::pID);
+
+            const auto readMetrics = memory::GetReadMetrics();
+            const auto samplingSnap =
+                performance_metrics::samplingDuration.snapshot();
+            const auto renderSnap =
+                performance_metrics::renderCpuDuration.snapshot();
+
+            if (!metricsJsonPath.empty()) {
+                const bool ok = metrics_exporter::writeSessionJson(
+                    metricsJsonPath,
+                    meta,
+                    readMetrics,
+                    samplingSnap,
+                    renderSnap);
+                diagnostics::log(ok
+                    ? L"Exported session metrics JSON."
+                    : L"Failed to export session metrics JSON.");
+            }
+            if (!metricsCsvPath.empty()) {
+                const bool ok = metrics_exporter::appendSessionCsv(
+                    metricsCsvPath,
+                    meta,
+                    readMetrics,
+                    samplingSnap,
+                    renderSnap);
+                diagnostics::log(ok
+                    ? L"Appended session metrics CSV."
+                    : L"Failed to append session metrics CSV.");
+            }
+        }
+
         sdl_renderer::shutdownImGui();
         local_fixed_radar::reset();
         sdl_renderer::destroy();

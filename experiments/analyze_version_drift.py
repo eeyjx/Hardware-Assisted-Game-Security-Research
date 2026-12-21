@@ -161,8 +161,9 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
                 for cls_name, cls_data in classes.items():
                     if not isinstance(cls_data, dict):
                         continue
+                    norm_cls = cls_name.replace("::", "__")
                     parent = cls_data.get("parent")
-                    schema_classes[f"{module_name}::{cls_name}"] = (
+                    schema_classes[f"{module_name}::{norm_cls}"] = (
                         parent if isinstance(parent, str) else None
                     )
                     fields = cls_data.get("fields")
@@ -172,13 +173,14 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
                                 field_offset, bool
                             ):
                                 schema_fields[
-                                    f"{module_name}::{cls_name}::{field_name}"
+                                    f"{module_name}::{norm_cls}::{field_name}"
                                 ] = field_offset
             enums = scope.get("enums")
             if isinstance(enums, dict):
                 for enum_name, enum_data in enums.items():
                     if not isinstance(enum_data, dict):
                         continue
+                    norm_enum = enum_name.replace("::", "__")
                     members = enum_data.get("members")
                     if isinstance(members, dict):
                         for member_name, member_val in members.items():
@@ -186,7 +188,7 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
                                 member_val, bool
                             ):
                                 schema_enums[
-                                    f"{module_name}::{enum_name}::{member_name}"
+                                    f"{module_name}::{norm_enum}::{member_name}"
                                 ] = member_val
 
     label = (
@@ -624,11 +626,13 @@ def cmd_compare_upstream(args: argparse.Namespace) -> int:
         encoding="utf-8",
     )
 
-    tex_rows = [
-        f"    \\texttt{{{r['layer'].replace('_', '\\_')}}} & {r['upstream_count']} & {r['standalone_count']} "
-        f"& {r['exact_matches']} & {r['value_mismatches']} & {r['common_agreement_pct']:.2f}\\% \\\\"
-        for r in summary_rows
-    ]
+    tex_rows = []
+    for r in summary_rows:
+        escaped_layer = r["layer"].replace("_", "\\_")
+        tex_rows.append(
+            f"    \\texttt{{{escaped_layer}}} & {r['upstream_count']} & {r['standalone_count']} "
+            f"& {r['exact_matches']} & {r['value_mismatches']} & {r['common_agreement_pct']:.2f}\\% \\\\"
+        )
     tex = (
         "\\begin{table}[t]\n"
         "  \\centering\n"
