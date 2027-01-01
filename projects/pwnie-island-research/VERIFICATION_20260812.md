@@ -1,33 +1,33 @@
-# 运行验证报告 — 2026-08-12
+# Runtime Verification Report — 2026-08-12
 
-## 结论
+## Conclusion
 
-本次在本地 32 位 Pwn Adventure 3 教学客户端上完成了端到端验证：构建识别、32 位静态运行库产物、DLL 注入、签名门禁、Tick Hook、本地完整 Player 捕获、位置读取、可逆传送、可逆 fly、游戏线程内部冲刺调用和干净卸载全部通过。
+An end-to-end verification pass completed on the local 32-bit Pwn Adventure 3 educational client: build identification, 32-bit statically linked runtime artifacts, DLL injection, signature gating, Tick hook, local complete `Player` capture, position reads, reversible teleport, reversible fly, in-thread sprint invocation, and clean unload all passed.
 
-验证结束状态是干净的：传送已回到原坐标，移动字段已恢复，`CanJump` 补丁已移除，冲刺覆盖关闭，PID 专属共享映射不可用，研究 DLL 已卸载，sprint 常量仍为 3。
+The post-verification state is clean: teleport returned to the original coordinates, movement fields were restored, the `CanJump` patch was removed, sprint override was disabled, the PID-specific shared memory mapping is unavailable, the research DLL was unloaded, and the sprint constant remains `3`.
 
-本报告只证明下面列出的本地客户端行为。未实现或验证攻击功能、刷取/自动化、反作弊产品、反作弊绕过、noclip 或服务端权限。
+This report only verifies the local client behaviors listed below. Offensive features, farming/automation, anti-cheat products, anti-cheat bypasses, noclip, or server-side privileges were not implemented or verified.
 
-## 1. 目标身份
+## 1. Target Identity
 
 ```text
-真正游戏进程:
+Game process:
   PID: 12160
   Image: PwnAdventure3-Win32-Shipping.exe
   Window: PwnAdventure3 (32-bit, PCD3D_SM5)
 
-启动器进程:
+Launcher process:
   PID: 8684
 ```
 
-测试明确选择 PID 12160，而非启动器。该会话中：
+Testing explicitly targeted PID 12160 rather than the launcher. In this session:
 
 ```text
 GameLogic.dll base: 0x69B10000
 GameLogic.dll size: 671744 bytes
 ```
 
-目标文件哈希：
+Target file hashes:
 
 ```text
 GameLogic.dll
@@ -37,20 +37,20 @@ GameLogic.pdb
 SHA-256  41B78B15F205382180745FBCA0FFE2FCEB89E0D12A16D1283F5B240E29F96FEF
 ```
 
-DLL 的 CodeView/RSDS GUID/age 与该 PDB 匹配。Binary Ninja 打开的 `GameLogic.dll.bndb` 使用的是这组符号。
+The DLL CodeView/RSDS GUID and age match this PDB. The `GameLogic.dll.bndb` database inspected in Binary Ninja uses the same symbol set.
 
-说明：PID、模块基址、模块句柄和 Player 指针是单次运行值，受重启与 ASLR 影响；哈希、RVA 和经验证的布局才是该构建的持久证据。
+Note: PID, module base address, module handle, and `Player` pointer are per-run values affected by restarts and ASLR; file hashes, RVAs, and verified object layouts constitute the persistent evidence for this build.
 
-## 2. 构建产物
+## 2. Build Artifacts
 
-验证文件：
+Verified binaries:
 
 ```text
-C:\Users\JiawenXu\Downloads\test\test2\build\pwnie_external.exe
-C:\Users\JiawenXu\Downloads\test\test2\build\pwnie_research.dll
+<LOCAL_WORKSPACE>\build\pwnie_external.exe
+<LOCAL_WORKSPACE>\build\pwnie_research.dll
 ```
 
-本次验证文件的 SHA-256：
+SHA-256 hashes of the verified binaries:
 
 ```text
 pwnie_external.exe
@@ -60,16 +60,16 @@ pwnie_research.dll
 FE96B54606359DC2EF4BBCF0B6A7B4CA06492EEC8A5B59CE35D3D90A7111A51B
 ```
 
-若重新构建，编译器元数据可能使产物哈希变化；此处哈希用于标识实际参与本次运行验证的二进制。
+Compiler metadata may change artifact hashes on rebuild; these hashes identify the exact binaries exercised during this verification run.
 
-`file` 结果：
+`file` output:
 
 ```text
 pwnie_external.exe: PE32 executable for MS Windows 4.00 (console), Intel i386, 17 sections
 pwnie_research.dll: PE32 executable for MS Windows 4.00 (DLL), Intel i386, 17 sections
 ```
 
-研究 DLL 导入：
+Research DLL imports:
 
 ```text
 KERNEL32.dll
@@ -77,29 +77,29 @@ msvcrt.dll
 USER32.dll
 ```
 
-未导入 `libgcc_s_dw2-1.dll`、`libstdc++-6.dll` 或 `libwinpthread-1.dll`，证明 MinGW 运行库已按项目配置静态链接。这消除了此前目标进程找不到 MinGW 依赖、导致 `LoadLibraryW returned NULL` 的主要风险。
+No imports from `libgcc_s_dw2-1.dll`, `libstdc++-6.dll`, or `libwinpthread-1.dll` are present, confirming that the MinGW runtime libraries are statically linked as configured. This eliminates the earlier failure mode where the target process could not resolve MinGW runtime DLLs and `LoadLibraryW` returned `NULL`.
 
-复核命令：
+Verification commands:
 
 ```bash
-cd /c/Users/JiawenXu/Downloads/test/test2
+cd <LOCAL_WORKSPACE>
 file build/pwnie_external.exe build/pwnie_research.dll
 objdump -p build/pwnie_research.dll | grep 'DLL Name'
 ```
 
-## 3. 构建绑定的静态证据
+## 3. Build-Bound Static Evidence
 
-| 目标 | RVA | 注入前签名门禁 |
+| Target | RVA | Pre-Injection Signature Gate |
 |---|---:|---|
 | `Actor::GetPosition` | `0x000016F0` | `55 8B EC 8B 49 0C` |
 | `Actor::SetPosition` | `0x00001C80` | `55 8B EC 8B 55 08` |
 | `Player::GetSprintMultiplier` | `0x00013940` | `D9 05 <base+0x78B34> C3` |
-| sprint 数据 | `0x00078B34` | 原值 `3.0f / 0x40400000` |
+| sprint constant | `0x00078B34` | Original `3.0f / 0x40400000` |
 | `Player::IsLocalPlayer` | `0x0004FEF0` | `33 C0 39 81 48 01` |
 | `Player::Tick` | `0x00050730` | `55 8B EC 83 E4 C0` |
 | `Player::CanJump` | `0x00051680` | `8B 49 9C 85 C9` |
 
-对象布局：
+Object layout:
 
 ```text
 complete Player* + 0x70 = IPlayer*
@@ -109,38 +109,38 @@ complete Player* + 0x194 = jump speed
 complete Player* + 0x198 = jump hold time
 ```
 
-在本次基址 `0x69B10000` 下，运行地址映射为：
+With `GameLogic.dll` loaded at `0x69B10000` in this session, runtime VAs mapped to:
 
-| 目标 | 本次 VA |
+| Target | Session VA |
 |---|---:|
 | `Actor::GetPosition` | `0x69B116F0` |
 | `Actor::SetPosition` | `0x69B11C80` |
 | `GetSprintMultiplier` | `0x69B23940` |
-| sprint 数据 | `0x69B88B34` |
+| sprint constant | `0x69B88B34` |
 | `IsLocalPlayer` | `0x69B5FEF0` |
 | `Player::Tick` | `0x69B60730` |
 | `Player::CanJump` | `0x69B61680` |
 
-这些 VA 只用于解释该次证据，代码实际使用模块基址加 RVA。
+These VAs document this run only; the implementation always computes runtime addresses as `module_base + RVA`.
 
-## 4. 注入和初始化
+## 4. Injection and Initialization
 
-注入前状态是干净的：目标未加载 `pwnie_research.dll`，PID 专属共享映射不存在，外部控制台以 sprint 地址 `0x69B88B34` 读得 3。
+The pre-injection state was clean: `pwnie_research.dll` was not loaded in the target process, the PID-specific shared mapping did not exist, and the external console read `3` from the sprint address `0x69B88B34`.
 
-执行：
+Command:
 
 ```text
-inject C:\Users\JiawenXu\Downloads\test\test2\build\pwnie_research.dll
+inject <LOCAL_WORKSPACE>\build\pwnie_research.dll
 ```
 
-结果：
+Output:
 
 ```text
 Injected module handle: 0x68050000
 Research DLL initialized. Signature checks passed; Tick and sprint hooks are ready.
 ```
 
-初始化验收：
+Initialization checks:
 
 ```text
 Hook ready: 1
@@ -150,11 +150,11 @@ Tick hook ready: 1
 Sprint hook ready: 1
 ```
 
-结论：目标构建签名全部通过，两个 MinHook 已创建并启用，共享状态协议版本 4 可读。
+Conclusion: all target-build signature gates passed, both MinHook detours were created and enabled, and shared-state protocol v4 became readable.
 
-## 5. 本地 Player 和遥测
+## 5. Local Player Capture and Telemetry
 
-Tick Hook 自动过滤本地玩家，无需冲刺触发。结果：
+The Tick hook automatically filtered for the local player without needing a sprint trigger:
 
 ```text
 Complete local Player*: 0x472C3E30
@@ -163,7 +163,7 @@ Health address:          0x472C3E60
 Health:                  100
 ```
 
-基线位置：
+Baseline position:
 
 ```text
 X = -53753.8203
@@ -171,7 +171,7 @@ Y = -56582.9297
 Z = 1110.97229
 ```
 
-基线移动字段：
+Baseline movement fields:
 
 ```text
 walking speed  = 200
@@ -179,19 +179,19 @@ jump speed     = 420
 jump hold time = 0.2
 ```
 
-结论：完整对象调整正确，health、位置和移动字段均在本地 Tick 中持续发布；所有 float 有限且符合基线预期。
+Conclusion: complete-object adjustment is accurate, and health, coordinates, and movement fields publish continuously on the local Tick; all floating-point values are finite and match baseline expectations.
 
-## 6. 可逆传送验证
+## 6. Reversible Teleport Verification
 
-### 6.1 向上移动
+### 6.1 Upward Offset
 
-命令：
+Command:
 
 ```text
 teleport-up 100
 ```
 
-确认：
+Confirmation:
 
 ```text
 Teleport request 2 completed on the game thread.
@@ -201,17 +201,17 @@ teleport_completed_id = 2
 teleport_succeeded    = 1
 ```
 
-目标 Z 是基线加 100。实际发布 Z 为 `1210.95898`，与目标相差来自后续正常游戏 Tick/物理更新；X/Y 保持不变。请求号兼作 seqlock：奇数 1 是生产者写入态，偶数 2 才是完整发布请求。完成号只在 `Actor::SetPosition` 调用、调用后位置发布和 ±2 单位回读验证后写入。
+The target Z was baseline + 100. The published Z (`1210.95898`) differs slightly due to subsequent normal game Tick/physics updates, while X and Y remained unchanged. The request ID doubles as a seqlock: odd ID `1` indicates producer write-in-progress, and even ID `2` marks a published request. The completion ID is written only after invoking `Actor::SetPosition`, publishing the post-call coordinates, and confirming read-back within ±2 units.
 
-### 6.2 回滚
+### 6.2 Rollback
 
-命令：
+Command:
 
 ```text
 teleport -53753.8203 -56582.9297 1110.97229
 ```
 
-确认：
+Confirmation:
 
 ```text
 Teleport request 4 completed on the game thread.
@@ -222,11 +222,11 @@ teleport_completed_id = 4
 teleport_succeeded    = 1
 ```
 
-结论：`Actor::SetPosition` 的完整 Player this 指针和 `Vector3*` 参数正确，事务邮箱确认生效。回传后普通重力/碰撞 Tick 继续更新 Z；稳定值与原始基线只相差约 `0.00366`，远小于传送确认的 ±2 单位容差。
+Conclusion: both the complete `Player` `this` pointer and the `Vector3*` argument to `Actor::SetPosition` are valid, and transactional mailbox confirmation succeeded. Normal gravity/collision ticks resume after rollback; the settled Z differs from baseline by ~`0.00366`, well within the ±2 unit confirmation tolerance.
 
-## 7. 可逆 fly 验证
+## 7. Reversible Fly Verification
 
-### 7.1 启用前
+### 7.1 Before Enabling
 
 ```text
 movement = 200 / 420 / 0.2
@@ -235,16 +235,16 @@ Movement snapshot valid = 0
 Fly error = 0
 ```
 
-### 7.2 启用
+### 7.2 Enable
 
-命令：
+Commands:
 
 ```text
 fly on
 fly status
 ```
 
-结果：
+Output:
 
 ```text
 Fly enabled = 1
@@ -255,25 +255,25 @@ Fly update count = 3
 Fly error = 0
 ```
 
-补丁转换：
+Patch bytes:
 
 ```text
 before: 8B 49 9C 85 C9
 active: B0 01 C3 90 90
 ```
 
-结论：原值快照已建立，三个移动字段在本地 Tick 中生效，`CanJump` 补丁写入和回读验证通过。
+Conclusion: the original-value snapshot was captured, all three movement fields took effect on the local Tick, and the `CanJump` patch passed write and read-back verification.
 
-### 7.3 关闭与恢复
+### 7.3 Disable and Restore
 
-命令：
+Commands:
 
 ```text
 fly off
 fly status
 ```
 
-结果：
+Output:
 
 ```text
 Fly enabled = 0
@@ -284,25 +284,25 @@ Fly restore count = 1
 Fly error = 0
 ```
 
-结论：原始字段与原始 5 字节均恢复，快照已清除。fly 只验证本地 `CanJump` 和移动参数路径，不代表 noclip 或服务器认可。
+Conclusion: the original movement fields and original 5 bytes were restored and the snapshot cleared. Fly verification covers only the local `CanJump` and movement-parameter paths, not noclip or server acceptance.
 
-## 8. sprint 验证
+## 8. Sprint Verification
 
-在 Tick 线程排队调用：
+Queued call on the Tick thread:
 
 ```text
 call-internal-sprint
 ```
 
-结果：
+Output:
 
 ```text
 Original Player::GetSprintMultiplier() returned 3
 ```
 
-这验证了完整 `Player + 0x70 -> IPlayer*` 调整和原始 `__thiscall` 调用路径。
+This verifies the complete `Player + 0x70 -> IPlayer*` adjustment and the original `__thiscall` invocation path.
 
-早期受保护写入的回归结果也已验证：
+Earlier protected-write regression check also passed:
 
 ```text
 Before: 3  / 0x40400000
@@ -310,11 +310,11 @@ Write:  10 / 0x41200000, read-back verified
 After:  3  / 0x40400000, restored and read-back verified
 ```
 
-此前直接写 `.rdata` 曾返回 Windows Error 998（`ERROR_NOACCESS`）。当前实现通过临时页保护、写入、回读和恢复保护解决。最终会话保持常量为 3。
+Direct writes to `.rdata` previously failed with Windows Error 998 (`ERROR_NOACCESS`). The current path temporarily changes page protection, performs the write and read-back check, and restores protection. The final session left the constant at `3`.
 
-## 9. 干净卸载验证
+## 9. Clean Unload Verification
 
-执行顺序：
+Command sequence:
 
 ```text
 hook-sprint off
@@ -322,44 +322,44 @@ fly off
 shutdown-dll
 ```
 
-卸载路径先关闭两个覆盖，等待/强制恢复 fly，随后禁用 Hook、等待活动 Hook 调用数归零、移除 Hook、反初始化 MinHook并退出 DLL 工作线程。
+The unload path disables both overrides, waits for/forces fly restoration, disables hooks, waits for active hook call counters to reach zero, removes hooks, uninitializes MinHook, and exits the DLL worker thread.
 
-卸载后证据：
+Post-unload evidence:
 
 ```text
 status -> Injected DLL state: not available
-目标模块列表 -> pwnie_research.dll 不存在
+Target module list -> pwnie_research.dll not present
 read-sprint -> 3 / 0x40400000
 ```
 
-结论：共享映射已关闭、研究模块已卸载、运行时补丁无残留、原始数据值保持不变。
+Conclusion: the shared mapping closed, the research module unloaded, no runtime patches remained, and original data values were preserved.
 
-最终生命周期加固重建后又执行了一次烟雾测试：向当前基线坐标提交 no-op 传送，请求 2 成功确认；fly on 显示配置值与补丁生效，fly off 恢复基线值和原始字节；随后正常卸载，共享状态消失且 sprint 仍为 3。该烟雾测试对应上面记录的最终 DLL 哈希。
+After final lifecycle hardening and rebuild, a smoke test re-verified the binaries: a no-op teleport to the baseline coordinates confirmed request 2; `fly on` applied configured values and the patch; `fly off` restored baseline values and original bytes; clean unload removed the shared state and left sprint at `3`. This smoke test corresponds to the final DLL hash recorded above.
 
-## 10. 失败判据
+## 10. Failure Criteria
 
-下列任一情况均应视为未通过，而不是继续尝试修改：
+Any of the following conditions constitutes a verification failure and should halt further modification:
 
-- 目标 DLL/PDB 哈希不符；
-- 产物不是 PE32 i386；
-- 存在动态 MinGW 运行库导入；
-- `init_error != 0` 或任一 ready/signature 位不符合预期；
-- Player/health/坐标/移动遥测无效或非有限值；
-- 传送请求号没有对应完成号；
-- fly off 后补丁或快照仍为 1，或原值未恢复；
-- `fly_error != 0`；
-- shutdown 后共享映射或模块仍存在；
-- sprint 常量不是 3。
+- Target DLL/PDB SHA-256 mismatch;
+- Output binaries are not PE32 i386;
+- Dynamic MinGW runtime DLL imports are present;
+- `init_error != 0` or any ready/signature flag is unset;
+- Player, health, coordinate, or movement telemetry is invalid or non-finite;
+- A teleport request ID does not receive a matching completion ID;
+- `CanJump` patch or snapshot flag remains `1` after `fly off`, or baseline fields fail to restore;
+- `fly_error != 0`;
+- Shared mapping or research DLL persists after shutdown;
+- Sprint constant differs from `3`.
 
-遇到签名错误 20–25 时应重新做构建识别和静态分析，不能删除签名检查。遇到 fly 恢复错误 6 时应停止实验并关闭游戏进程，以丢弃所有仅存在于内存中的修改。
+If signature errors 20–25 occur, re-run build identification and static analysis rather than disabling signature checks. If fly restore error 6 occurs, stop the experiment and close the game process to discard all in-memory modifications.
 
-## 11. 恢复点
+## 11. Recovery Points
 
-源代码恢复目录：
+Source recovery directories:
 
 ```text
-C:\Users\JiawenXu\Downloads\test\test2\backup_before_codex_20260806
-C:\Users\JiawenXu\Downloads\test\test2\backup_before_tick_runtime_20260812
+<LOCAL_WORKSPACE>\backup_before_codex_20260806
+<LOCAL_WORKSPACE>\backup_before_tick_runtime_20260812
 ```
 
-原始 `GameLogic.dll`/PDB 未被修改。项目中的运行时变更只作用于当前目标进程，按上述流程卸载或结束客户端进程后消失。
+The original `GameLogic.dll` and PDB were not modified. Runtime changes apply only to the active target process and vanish upon unload or process exit.
