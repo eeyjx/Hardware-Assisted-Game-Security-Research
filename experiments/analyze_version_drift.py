@@ -98,6 +98,7 @@ def _load_json(path: Path) -> Any:
 
 
 def _flatten_two_level_map(data: Any) -> Dict[str, int]:
+    """Flatten `{module: {symbol: int_offset}}` JSON objects into `module::symbol -> offset`."""
     out: Dict[str, int] = {}
     if not isinstance(data, dict):
         return out
@@ -111,6 +112,7 @@ def _flatten_two_level_map(data: Any) -> Dict[str, int]:
 
 
 def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
+    """Load a full CS2 dumper output directory (offsets, buttons, interfaces, and per-DLL schemas)."""
     if not snapshot_dir.is_dir():
         raise FileNotFoundError(f"Snapshot directory not found: {snapshot_dir}")
 
@@ -214,6 +216,7 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
 def diff_mapping(
     layer: str, before: Dict[str, int], after: Dict[str, int]
 ) -> Tuple[LayerDiffStats, List[Dict[str, Any]]]:
+    """Diff two flattened `symbol -> int` maps and return summary rates plus per-symbol delta records."""
     keys_before = set(before.keys())
     keys_after = set(after.keys())
     common_keys = sorted(keys_before & keys_after)
@@ -270,6 +273,7 @@ def diff_mapping(
 def analyze_pair(
     a: SnapshotCorpus, b: SnapshotCorpus
 ) -> Dict[str, Any]:
+    """Compute 5-layer drift statistics and track status of critical consumer roots/fields between two builds."""
     layers = [
         ("module_rva_offsets", a.offsets, b.offsets),
         ("buttons", a.buttons, b.buttons),

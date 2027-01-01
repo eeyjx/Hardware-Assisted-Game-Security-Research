@@ -233,6 +233,11 @@ def run_measured_process(
     """
     Launch a Windows child process and capture exact OS-recorded peak memory
     and CPU times after process exit, before closing the process handle.
+
+    Why raw Win32 `CreateProcessW` instead of `subprocess.run`: Python's
+    `subprocess` closes the Win32 `hProcess` handle as soon as the child exits,
+    which makes it impossible to query exact lifetime `PeakWorkingSetSize` and
+    `PeakPagefileUsage` via `GetProcessMemoryInfo` after termination.
     """
     if sys.platform != "win32":
         raise RuntimeError(
@@ -405,6 +410,7 @@ def summarize_tool_samples(samples: Sequence[RunSample]) -> Dict[str, Any]:
 
 
 def compute_parity(standalone_dir: Path, upstream_dir: Path) -> Dict[str, Any]:
+    """Compare all 5 semantic layers emitted by the standalone C++20 and upstream Rust dumpers."""
     st = drift_mod.load_snapshot(standalone_dir)
     up = drift_mod.load_snapshot(upstream_dir)
     layers = [
@@ -581,6 +587,7 @@ def _execute_benchmark(
     skip_parity: bool,
     timeout_s: float,
 ) -> Dict[str, Any]:
+    """Run warm-up + AB/BA interleaved timed rounds, capture final outputs for parity, and export reports."""
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir = out_dir / "_work"
     if work_dir.exists():
