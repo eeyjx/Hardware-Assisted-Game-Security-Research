@@ -668,6 +668,9 @@ def evaluate_schemaguard() -> Dict[str, Any]:
     ref_14202_map = load_dir_raw_json(REPO / "dumps" / "cpp_14202_after_cfg")
     ok_ref, _, ref_digest = verify_dump_bytes_dict(ref_14202_map, th, pinned_digest=None, require_schemas=True)
     assert ok_ref
+    ref_full_sha256 = hashlib.sha256(
+        b"".join(fn.encode("utf-8") + b"\0" + ref_14202_map[fn] for fn in sorted(ref_14202_map))
+    ).hexdigest()
 
     # Granular 18-module audit of real Build 14141 (raw C++ emission vs simulated Rust `read_utf8_lossy` byte-replacement)
     b14141_map = load_dir_raw_json(REPO / "dumps" / "cpp_build_1.41.4.1")
@@ -753,6 +756,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
     for sc_name in scenarios:
         detected_unattended = 0
         detected_with_pin = 0
+        detected_with_full_sha256 = 0
         stage_counts: Dict[str, int] = {}
         for trial in range(trials_per_sc):
             mut = dict(ref_14202_map)
@@ -832,6 +836,12 @@ def evaluate_schemaguard() -> Dict[str, Any]:
             if not ok_p:
                 detected_with_pin += 1
 
+            mut_full_sha256 = hashlib.sha256(
+                b"".join(fn.encode("utf-8") + b"\0" + mut[fn] for fn in sorted(mut))
+            ).hexdigest()
+            if (not ok_u) or (mut_full_sha256 != ref_full_sha256):
+                detected_with_full_sha256 += 1
+
         sim_results.append({
             "scenario": sc_name,
             "trials": trials_per_sc,
@@ -839,6 +849,8 @@ def evaluate_schemaguard() -> Dict[str, Any]:
             "unattended_recall_pct": round(detected_unattended / trials_per_sc * 100.0, 2),
             "with_stage4_anchor_pin_detected": detected_with_pin,
             "with_stage4_recall_pct": round(detected_with_pin / trials_per_sc * 100.0, 2),
+            "with_full_corpus_sha256_detected": detected_with_full_sha256,
+            "with_full_corpus_sha256_recall_pct": round(detected_with_full_sha256 / trials_per_sc * 100.0, 2),
             "stage_breakdown_unattended": stage_counts,
         })
 

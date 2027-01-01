@@ -1225,6 +1225,38 @@ def main() -> None:
                 "max_stable_streak_transitions": int(max(streaks)) if streaks else present_trans,
             })
 
+    # Minimal spatial/ESP working-set survival across all 59 transitions:
+    # 4 Class 1 spatial RVAs (dwEntityList, dwLocalPlayerController, dwLocalPlayerPawn, dwViewMatrix)
+    # and 9 core Class 2 player/entity schema field names.
+    esp_core_rvas = [
+        "client.dll::dwEntityList",
+        "client.dll::dwLocalPlayerController",
+        "client.dll::dwLocalPlayerPawn",
+        "client.dll::dwViewMatrix",
+    ]
+    esp_core_break_trans = [
+        f"{r['build_before']}->{r['build_after']}"
+        for r in mtd_report["per_transition_mtd"]
+        if any(sym in r["sig_patterns_broken"] for sym in esp_core_rvas)
+    ]
+    esp_core_fields = [
+        f"{mod}::{cls.replace('::', '__')}::{fld}"
+        for mod, cls, fld in avd.DEFAULT_CRITICAL_SCHEMA_FIELDS
+        if fld != "m_angEyeAngles"
+    ]
+    esp_fields_present_all_60 = sum(
+        1 for fk in esp_core_fields if all(fk in s.schema_fields for s in snapshots)
+    )
+    minimal_esp_working_set = {
+        "core_spatial_rvas": esp_core_rvas,
+        "transitions_zero_edits_on_core_4_rvas": len(trans_rows) - len(esp_core_break_trans),
+        "transitions_total": len(trans_rows),
+        "zero_edit_survival_pct": round((len(trans_rows) - len(esp_core_break_trans)) / len(trans_rows) * 100.0, 2),
+        "sole_breaking_transitions": esp_core_break_trans,
+        "core_schema_fields_tracked": len(esp_core_fields),
+        "core_schema_fields_surviving_all_60_builds_unrenamed": esp_fields_present_all_60,
+    }
+
     surv_csv = OUT_DIR / "critical_symbol_survival.csv"
     with surv_csv.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(symbol_survival[0].keys()))
@@ -1367,6 +1399,7 @@ def main() -> None:
         "cumulative_409d_14121_to_14202": cum_full,
         "inheritance_cascade_deduplication_409d": inheritance_cascade_analysis,
         "per_module_cumulative_409d_schema_drift": per_module_cum_drift,
+        "minimal_esp_working_set_survival": minimal_esp_working_set,
         "critical_symbol_survival": symbol_survival,
         "multi_build_cross_tool_calibration": multi_build_calibration,
     }
