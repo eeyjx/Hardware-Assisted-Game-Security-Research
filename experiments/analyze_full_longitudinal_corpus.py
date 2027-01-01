@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Two-tier longitudinal & Moving-Target-Defense (MTD) friction analysis across:
-  Tier 1 (Macro longitudinal archive): 59 unique archived CS2 builds in upstream_a2x
-          (Builds 14121..14201, Nov 2025 – Dec 2026) + author-collected Build 14202
-          = 60 observed full-schema CS2 production builds (59 chronological transitions over 409 days).
-  Sensitivity & Confounder Controls (addressing reviewer methodological checks):
-    (a) Build-number gap inventory + strictly-adjacent (delta_build == 1, n=49) vs multi-build gap (n=10) sensitivity;
-    (b) Tool-version covariate control: strictly unmodified-tool transitions (identical upstream `src/` tree SHA,
-        excluding cross-tool 14201->14202) vs tool-modified transitions, plus same-tool C++20 14201->14202 check;
-    (c) Multi-build cross-tool calibration across ALL 4 overlapping full-schema builds (14181, 14200, 14201, 14202);
-    (d) Direct MTD maintenance-friction telemetry from git AST/pattern history: per-signature breakage rate across
-        all tracked instruction patterns, reflection-ABI struct breakage rate, zero-touch update rate, and
-        Time-to-Repair (TTR);
-    (e) Holm-Bonferroni multiple-testing correction across hypothesis tests.
+Longitudinal CS2 drift and maintenance-friction analyzer.
+
+Inputs:
+  - Local git clone of upstream `a2x/cs2-dumper` (`--upstream-git` or `UPSTREAM_A2X_GIT`),
+    covering 59 archived builds (14121..14201, Nov 2025 - Dec 2026).
+  - Local C++20 dumps under `dumps/` (including Build 14202 and rollback builds 14167,
+    14181, 14200, 14201) and benchmark results under `results/benchmark_14202/`.
+
+Outputs (written to `results/longitudinal_60builds/`):
+  - `builds_inventory_60.csv`: per-build symbol counts and upstream `src/` tree SHA.
+  - `transitions_59.csv`: per-update drift/churn rates, adjacency/tool flags, and repair flags.
+  - `critical_symbol_survival.csv`: shift counts and stable-streak lengths for core CS2 symbols.
+  - `longitudinal_60builds_summary.json`: aggregate distributions, sensitivity splits (adjacent
+    vs gap, unmodified vs modified tool, branch vs patch), git signature/ABI repair history,
+    multi-build cross-tool parity, and Holm-Bonferroni adjusted hypothesis tests.
 """
 
 from __future__ import annotations
@@ -122,6 +124,8 @@ def diff_symbol_maps(layer: str, before: Dict[str, int], after: Dict[str, int]) 
     )
 
 
+# Fixed list of JSON output filenames expected under `output/` in upstream commits.
+# Probing these directly via `git cat-file --batch` avoids an extra `git ls-tree` per commit.
 KNOWN_JSON_CANDIDATES = [
     "info.json", "offsets.json", "buttons.json", "interfaces.json",
     "animationsystem_dll.json", "client_dll.json", "engine2_dll.json", "host_dll.json",
@@ -150,6 +154,7 @@ def load_snapshot_from_git(reader: GitBlobReader, git_dir: pathlib.Path, sha: st
     def read_git_json(fname: str) -> Any:
         return json.loads(blob_map[fname].decode("utf-8"))
 
+    # Read build metadata from info.json; fall back to git commit date if timestamp is missing.
     build_number: Optional[int] = None
     timestamp = commit_date
     if "info.json" in json_files:
@@ -160,10 +165,12 @@ def load_snapshot_from_git(reader: GitBlobReader, git_dir: pathlib.Path, sha: st
             if isinstance(info.get("timestamp"), str):
                 timestamp = info["timestamp"]
 
+    # Flatten the three top-level maps into `module::symbol -> offset`.
     offsets = avd._flatten_two_level_map(read_git_json("offsets.json")) if "offsets.json" in json_files else {}
     buttons = avd._flatten_two_level_map(read_git_json("buttons.json")) if "buttons.json" in json_files else {}
     interfaces = avd._flatten_two_level_map(read_git_json("interfaces.json")) if "interfaces.json" in json_files else {}
 
+    # Parse every remaining per-DLL schema JSON (`*_dll.json`) into flat class/field/enum maps.
     schema_fields: Dict[str, int] = {}
     schema_enums: Dict[str, int] = {}
     schema_classes: Dict[str, Optional[str]] = {}
@@ -182,12 +189,14 @@ def load_snapshot_from_git(reader: GitBlobReader, git_dir: pathlib.Path, sha: st
                 for cls_name, cls_data in classes.items():
                     if not isinstance(cls_data, dict):
                         continue
+                    # Normalize nested C++ `::` inside class names so our `::` key delimiter is unambiguous.
                     norm_cls = cls_name.replace("::", "__")
                     parent = cls_data.get("parent")
                     schema_classes[f"{module_name}::{norm_cls}"] = parent if isinstance(parent, str) else None
                     fields = cls_data.get("fields")
                     if isinstance(fields, dict):
                         for fn, foff in fields.items():
+                            # Exclude bool explicitly since isinstance(True, int) is True in Python.
                             if isinstance(foff, int) and not isinstance(foff, bool):
                                 schema_fields[f"{module_name}::{norm_cls}::{fn}"] = foff
             enums = scope.get("enums")
@@ -221,6 +230,7 @@ def parse_rust_offsets_patterns(rust_src: str) -> Dict[str, str]:
     Extracts every `module::symbol -> pattern_string` from upstream `src/analysis/offsets.rs`,
     including nested callback sub-patterns (`dwViewAngles`, `dwLocalPlayerPawn`) and constants.
     """
+    # Map Rust module identifier keys inside `pattern_map!` to Windows DLL filenames.
     mod_map = {
         "client": "client.dll",
         "engine2": "engine2.dll",
@@ -234,30 +244,31 @@ def parse_rust_offsets_patterns(rust_src: str) -> Dict[str, str]:
         return patterns
     body = rust_src[pm_idx:]
 
-    # Track current module block
+    # Line-by-line state machine walking `pattern_map! { module => { ... } }` until `pub fn offsets`.
     cur_mod: Optional[str] = None
     lines = body.splitlines()
     last_primary_sym: Optional[str] = None
     for ln in lines:
         s = ln.strip()
+        # Enter a new module block (e.g. `client => {`)
         m_mod = re.match(r"^([a-z0-9_]+)\s*=>\s*\{", s)
         if m_mod and m_mod.group(1) in mod_map:
             cur_mod = mod_map[m_mod.group(1)]
             continue
         if cur_mod is None:
             continue
-        # Primary entry: "dwEntityList" => pattern!("...")
+        # Primary entry: `"dwEntityList" => pattern!("...")`
         m_pat = re.match(r'^"([^"]+)"\s*=>\s*pattern!\("([^"]+)"\)', s)
         if m_pat:
             sym, pat = m_pat.group(1), m_pat.group(2)
             patterns[f"{cur_mod}::{sym}"] = pat
             last_primary_sym = sym
             continue
-        # Callback sub-pattern: finds_code(pattern!("...")) followed by map.insert("dwViewAngles"...)
+        # Secondary pattern inside a closure callback: stash temporarily until the matching
+        # `map.insert("dwViewAngles"..., rva + save[1])` line reveals its symbol name.
         m_sub = re.search(r'finds_code\(pattern!\("([^"]+)"\)', s)
         if m_sub:
             last_sub_pat = m_sub.group(1)
-            # peek or store temporarily
             patterns[f"__pending_sub_{cur_mod}"] = last_sub_pat
             continue
         m_ins_pat = re.search(r'map\.insert\("([^"]+)"\.to_string\(\),\s*rva\s*\+\s*save\[1\]\)', s)
@@ -265,6 +276,7 @@ def parse_rust_offsets_patterns(rust_src: str) -> Dict[str, str]:
             sub_sym = m_ins_pat.group(1)
             patterns[f"{cur_mod}::{sub_sym}"] = patterns.pop(f"__pending_sub_{cur_mod}")
             continue
+        # Hardcoded constant offset inserted directly without scanning (e.g. `dwSensitivity_sensitivity = 0x58`)
         m_ins_const = re.search(r'map\.insert\("([^"]+)"\.to_string\(\),\s*(0x[0-9a-fA-F]+|\d+)\)', s)
         if m_ins_const:
             sub_sym, cval = m_ins_const.group(1), m_ins_const.group(2)
@@ -273,6 +285,7 @@ def parse_rust_offsets_patterns(rust_src: str) -> Dict[str, str]:
         if s.startswith("pub fn offsets"):
             break
 
+    # Clean up any unmatched temporary stash keys.
     for k in list(patterns.keys()):
         if k.startswith("__pending_sub_"):
             patterns.pop(k, None)
@@ -288,7 +301,11 @@ def build_to_display_version(bn: int) -> str:
 
 
 def holm_bonferroni(p_map: Dict[str, float]) -> Dict[str, float]:
-    """Computes Holm-Bonferroni step-down adjusted p-values across a family of hypothesis tests."""
+    """Apply Holm-Bonferroni step-down adjustment across a family of raw p-values.
+
+    Tests are sorted from smallest to largest raw p-value; rank `k` is multiplied by
+    `(m - k)` and enforced to be monotonically non-decreasing via `running_max`.
+    """
     items = sorted(p_map.items(), key=lambda kv: kv[1])
     m = len(items)
     adj: Dict[str, float] = {}
@@ -377,6 +394,8 @@ def wilcoxon_signed_rank(x: Sequence[float], y: Sequence[float]) -> Dict[str, fl
     n = len(d)
     if n == 0:
         return {"n_nonzero": 0, "w_plus": 0.0, "z": 0.0, "p_value": 1.0}
+    # Rank |d| ascending, assigning the average midrank to any tied absolute differences
+    # and accumulating the tie-correction term sum(t^3 - t).
     abs_d = np.abs(d)
     order = np.argsort(abs_d)
     ranks = np.empty(n, dtype=float)
@@ -386,13 +405,14 @@ def wilcoxon_signed_rank(x: Sequence[float], y: Sequence[float]) -> Dict[str, fl
         j = i
         while j + 1 < n and abs(abs_d[order[j + 1]] - abs_d[order[i]]) < 1e-12:
             j += 1
-        avg_r = 0.5 * (i + 1 + j + 1)
+        avg_r = 0.5 * (i + 1 + j + 1)  # 1-based midrank over [i..j]
         for k in range(i, j + 1):
             ranks[order[k]] = avg_r
         t = j - i + 1
         if t > 1:
             tie_sum += t ** 3 - t
         i = j + 1
+    # Sum ranks separately for positive and negative differences, then compute tie/continuity-adjusted z.
     w_plus = float(np.sum(ranks[d > 0]))
     w_minus = float(np.sum(ranks[d < 0]))
     w_min = min(w_plus, w_minus)
@@ -438,9 +458,10 @@ def parse_iso_utc(s: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-# Complete manual x86-64 disassembly verification ledger for all 20 pattern repairs observed
-# across the 59 build transitions (Builds 14121 -> 14202). Every entry was manually decoded
-# against Intel 64 / IA-32 instruction encodings rather than relying on unverified regex fallback.
+# Manual x86-64 disassembly table for all 20 upstream signature edits across Builds 14121..14202.
+# Maps `(transition, module::symbol)` -> `(root_cause_category, decoded_instruction_change)`.
+# Keeping this table explicit ensures any unseen pattern edit fails loudly in
+# `classify_signature_edit_root_cause()` instead of being misclassified silently.
 MANUAL_DISASSEMBLY_LEDGER: Dict[Tuple[str, str], Tuple[str, str]] = {
     ("14129->14130", "client.dll::dwGameEntitySystem"): (
         "compiler_register_allocation",
@@ -535,7 +556,7 @@ def classify_signature_edit_root_cause(trans_key: str, sym: str, old_pat: str, n
 def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
     """
     Directly measures Moving-Target-Defense (MTD) attacker/analyst maintenance friction across the
-    entire 409-day git history (Nov 2025 – Dec 2026):
+    entire 409-day git history (Nov 2025 - Dec 2026):
       1. Exact AST/pattern diff of `src/analysis/offsets.rs` across all 59 archived builds + Build 14202;
       2. Exact tree-SHA diff of `src/source2/schema_system` and `src/analysis` across all transitions;
       3. Complete commit-level audit of all `src/` repair episodes & Time-to-Repair (TTR).
@@ -569,7 +590,9 @@ def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[i
         per_sig_edits[sym] = 0
         per_sig_observed[sym] = 0
 
-    # Also audit silently dropped offsets where emitted `output/offsets.json` < declared `offsets.rs` patterns!
+    # Track which offsets were actually emitted in `output/offsets.json` for each build.
+    # Comparing emitted keys against patterns declared in `offsets.rs` detects silent drops
+    # (patterns that failed to match without causing a hard crash or immediate source edit).
     per_build_emitted_offsets: Dict[int, set] = {}
     for bn in sorted_bns:
         sha = by_build_meta[bn]["sha"]
@@ -593,6 +616,10 @@ def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[i
         "codegen_inlining_or_control_flow": 0,
     }
 
+    # Step through every chronological build pair (ba -> bb) and compare:
+    #   1. modified byte patterns in `src/analysis/offsets.rs`,
+    #   2. real SchemaSystem struct layout commits under `src/source2/schema_system/`,
+    #   3. silently dropped offsets (declared in source but absent from `output/offsets.json`).
     for i in range(len(all_bns) - 1):
         ba, bb = all_bns[i], all_bns[i + 1]
         pa, pb = per_build_patterns[ba], per_build_patterns[bb]
@@ -649,7 +676,8 @@ def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[i
             ]
             abi_broke = len(real_abi_commits) > 0
 
-        # Check if bb silently omitted any pattern declared in pb from emitted offsets.json!
+        # Detect patterns declared in `pb` that did not produce an entry in `output/offsets.json`.
+        # We track both carried-over active drops (`missing_in_bb`) and newly introduced drops.
         missing_in_ba = set(pa.keys()) - per_build_emitted_offsets.get(ba, set())
         missing_in_bb = sorted(set(pb.keys()) - per_build_emitted_offsets.get(bb, set()))
         newly_dropped_in_bb = sorted(set(missing_in_bb) - missing_in_ba)
@@ -689,7 +717,8 @@ def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[i
             "requires_human_repair": needs_repair,
         })
 
-    # Compute exact Time-to-Repair (TTR) across all upstream repair episodes in the 409-day window
+    # Walk all commits in chronological order to compute Time-to-Repair (TTR):
+    # parse commit metadata + touched file list + output/info.json build number at each commit.
     all_commits_raw = subprocess.check_output(
         ["git", "-C", str(UPSTREAM_GIT), "log", "--reverse", "--name-only", "--format=COMMIT|%H|%ad|%s", "--date=iso-strict"],
         text=True,
@@ -774,7 +803,7 @@ def analyze_mtd_maintenance_history(reader: GitBlobReader, by_build_meta: Dict[i
                         next_out_dt = parse_iso_utc(nxt["commit_dt"])
                         break
                 t0 = earliest_build_ts.get(assoc_bn, cdt) if isinstance(assoc_bn, int) else cdt
-                # Lag from earliest build appearance to repair commit (hours), if broken dump was pushed first!
+                # Lag in hours from the earliest commit mentioning `assoc_bn` to this repair commit.
                 lag_from_first_dump_h = max(0.0, (cdt - t0).total_seconds() / 3600.0)
                 lag_to_published_output_h = max(0.0, (next_out_dt - min(t0, cdt)).total_seconds() / 3600.0) if next_out_dt else 0.0
                 repair_commits.append({
@@ -855,6 +884,9 @@ def main() -> None:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    # Walk commits touching `output/info.json` chronologically. If multiple commits exist for
+    # the same build_number (e.g. a broken dump followed by a repair commit), the latest commit
+    # wins in `by_build_meta`, and we record tree SHAs under `src/` to detect tool code changes.
     commits = subprocess.check_output(
         ["git", "-C", str(UPSTREAM_GIT), "log", "--reverse", "--format=%H|%ad|%s", "--date=iso-strict", "--", "output/info.json"],
         text=True,
@@ -884,11 +916,11 @@ def main() -> None:
         meta = by_build_meta[bn]
         snapshots.append(load_snapshot_from_git(reader, UPSTREAM_GIT, meta["sha"], meta["commit_dt"]))
 
-    # Run full MTD git-history signature & ABI breakage audit before closing reader
+    # Run git-history signature and ABI breakage audit before closing the persistent cat-file pipe.
     mtd_report = analyze_mtd_maintenance_history(reader, by_build_meta)
     reader.close()
 
-    # Append author-collected live Build 14202 dump (dumps/cpp_14202_after_cfg)
+    # Append local live Build 14202 dump (collected with C++20 dumper using Dec-2026 signatures.cfg).
     b14202_dir = REPO / "dumps" / "cpp_14202_after_cfg"
     snap_14202 = avd.load_snapshot(b14202_dir)
     if snap_14202.build_number == 14202 and (not snapshots or snapshots[-1].build_number != 14202):
@@ -896,7 +928,7 @@ def main() -> None:
 
     print(f"[+] Loaded {len(snapshots)} chronological full-schema builds: {snapshots[0].build_number} -> {snapshots[-1].build_number}")
 
-    # Save per-build inventory CSV (with upstream src_tree SHA recorded explicitly for provenance!)
+    # Export per-build symbol inventory CSV (including upstream `src/` tree SHA per build).
     inv_csv = OUT_DIR / "builds_inventory_60.csv"
     with inv_csv.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
@@ -936,11 +968,13 @@ def main() -> None:
         ba, bb = int(sa.build_number), int(sb.build_number)
         delta_bn = bb - ba
         is_adjacent = (delta_bn == 1)
+        # CS2 build numbers encode 1.XX.Y.Z as 1XXYZ; crossing a tens boundary marks a branch bump.
         is_branch_update = (bb // 10) != (ba // 10)
         rel_type = "branch_update" if is_branch_update else "patch_hotfix"
 
         if bb == 14202:
-            same_unmodified_tool = False  # cross-tool transition (a2x 14201 -> C++20 14202); verified separately below!
+            # Cross-tool boundary (upstream a2x 14201 -> local C++20 14202); cross-checked below.
+            same_unmodified_tool = False
         else:
             same_unmodified_tool = (by_build_meta[ba]["src_tree"] == by_build_meta[bb]["src_tree"])
 
@@ -1021,7 +1055,7 @@ def main() -> None:
         l: trans_rows[-1][f"{l}_drift_pct"] for l in LAYERS
     }
 
-    # Also check filling the 14166 -> 14168 single-build gap using author primary Build 14167 (dumps/cpp_build_1.41.6.7)
+    # Split the single-build archive gap 14166 -> 14168 using local Build 14167 dump (dumps/cpp_build_1.41.6.7).
     snap_cpp_14167 = avd.load_snapshot(REPO / "dumps" / "cpp_build_1.41.6.7")
     snap_by_bn = {int(s.build_number): s for s in snapshots}
     gap_14167_fill = {
@@ -1046,6 +1080,7 @@ def main() -> None:
         "schema_enums":       diff_symbol_maps("schema_enums", s_first.schema_enums, s_last.schema_enums).__dict__,
     }
 
+    # Break down 409-day schema field drift by DLL (sorted by shifted field count descending).
     by_mod_first: Dict[str, Dict[str, int]] = {}
     by_mod_last: Dict[str, Dict[str, int]] = {}
     for k, v in s_first.schema_fields.items():
@@ -1115,9 +1150,9 @@ def main() -> None:
         "intrinsic_layout_changed_fields": intrinsic_fields,
     }
 
-    # 4. Critical symbol survival analysis (both all 59 transitions AND strictly-adjacent n=49 transitions).
-    # `cur` counts consecutive zero-shift updates before each shift event, yielding run-length
-    # survival streaks (median updates until shift and longest unbroken stable streak).
+    # 4. Critical symbol survival analysis (both all 59 transitions and strictly-adjacent n=49 transitions).
+    # `cur` counts consecutive zero-shift updates before each shift event; when a value shifts,
+    # `cur + 1` records the transition distance until shift, and any trailing run is appended at the end.
     symbol_survival: List[Dict[str, Any]] = []
     for mod, sym in avd.DEFAULT_CRITICAL_ROOTS:
         key = f"{mod}::{sym}"
@@ -1196,16 +1231,16 @@ def main() -> None:
         w.writeheader()
         w.writerows(symbol_survival)
 
-    # 5. Benchmark N=20 statistical test
+    # 5. Load N=20 interleaved dumper benchmark samples (Build 14202) for wall/kernel timing tests.
     bench_raw = list(csv.DictReader((REPO / "results" / "benchmark_14202" / "benchmark_raw.csv").open(encoding="utf-8")))
     st_wall = [float(r["wall_ms"]) for r in bench_raw if r["tool"] == "standalone" and int(r["exit_code"]) == 0]
     up_wall = [float(r["wall_ms"]) for r in bench_raw if r["tool"] == "upstream" and int(r["exit_code"]) == 0]
     st_kern = [float(r["kernel_ms"]) for r in bench_raw if r["tool"] == "standalone" and int(r["exit_code"]) == 0]
     up_kern = [float(r["kernel_ms"]) for r in bench_raw if r["tool"] == "upstream" and int(r["exit_code"]) == 0]
 
-    # 6. Multi-build cross-tool parity calibration across ALL 4 overlapping full-schema builds:
-    #    14181 (cpp_build_1.41.8.1 vs a2x git), 14200 (cpp_build_1.42.0.0 vs a2x git),
-    #    14201 (cpp_build_1.42.0.1 vs a2x git), plus live 14202 (benchmark_summary.json: 21,661/21,661 = 100.00%)
+    # 6. Multi-build cross-tool parity calibration across all 4 overlapping full-schema builds:
+    #    compare local C++20 dumps for 14181/14200/14201 against the matching upstream git snapshots,
+    #    then append the live Build 14202 N=20 parity result from benchmark_summary.json.
     multi_build_calibration: List[Dict[str, Any]] = []
     overlap_pairs = [
         (14181, REPO / "dumps" / "cpp_build_1.41.8.1"),
@@ -1265,7 +1300,8 @@ def main() -> None:
         "interfaces_agreement_pct": lay_map["interfaces"]["common_agreement_pct"],
     })
 
-    # Hypothesis tests + Holm-Bonferroni family-wise error control
+    # Hypothesis tests across the 59 transitions and sensitivity subsets, followed by
+    # Holm-Bonferroni step-down correction across the 4 primary RQ1 tests.
     mwu_sf = mann_whitney_u_two_sided(per_layer_branch["schema_fields"], per_layer_patch["schema_fields"])
     mwu_of = mann_whitney_u_two_sided(per_layer_branch["module_rva_offsets"], per_layer_patch["module_rva_offsets"])
     mwu_in = mann_whitney_u_two_sided(per_layer_branch["interfaces"], per_layer_patch["interfaces"])
@@ -1338,7 +1374,7 @@ def main() -> None:
     out_json = OUT_DIR / "longitudinal_60builds_summary.json"
     out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    print("[+] Saved upgraded longitudinal & MTD summary ->", out_json)
+    print("[+] Saved longitudinal summary ->", out_json)
     print(f"    Corpus: {len(snapshots)} builds, {len(trans_rows)} transitions "
           f"({len(per_layer_adjacent['schema_fields'])} strictly adjacent delta=1; "
           f"{len(build_gaps)} gaps missing {sum(g['missing_build_integers'] for g in build_gaps)} build integers; "

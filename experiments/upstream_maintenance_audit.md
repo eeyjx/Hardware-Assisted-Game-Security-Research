@@ -35,13 +35,13 @@ We audited all source-code commits in `a2x/cs2-dumper` between **January 2026 an
 | `ae7d62a` | 2026-11-20 | Pattern drift (`dwSensitivity`) | `offsets.rs` (1) | `+1 / -1` | **Yes** | Edit 1 line in `signatures.cfg` | **No** |
 | **Total (11 commits)** | **Jan–Nov 2026** | **9 pattern, 1 layout, 1 mixed** | **14 file edits** | **`+40 / -38` (78 lines)** | **11/11 (100%)** | **26 config lines (0 C++ edits)** | **0/11 (0%)** |
 
-### Claim Boundary (Honest Limitation for the Paper)
+### Scope and Limitations
 - All 11 audited CS2 game-update maintenance events during Jan–Nov 2026 fell into **pattern drift** or **Source 2 structure-offset displacement**, which are externalized into `signatures.cfg` and `layout.cfg` in `cs2-dumper-cpp-standalone` and therefore require **zero C++ source edits and zero recompilation**.
 - **Residual boundary**: Structural redesigns outside data-driven layout tables—such as removing `CreateInterface`, changing `CUtlTSHash` container hashing/traversal algorithms, or altering manual consumer container strides (`game_layout.hpp`)—still require source-code revision and recompilation in both tools.
 
 ---
 
-## 3. Ready-to-Paste LaTeX Summary Table
+## 3. Summary LaTeX Table
 
 ```latex
 \begin{table}[t]
@@ -64,9 +64,9 @@ We audited all source-code commits in `a2x/cs2-dumper` between **January 2026 an
 
 ---
 
-## 4. Note for December 2026 Live Testing (`build >= 14201`)
+## 4. Config-Only Update Check (Build >= 14201)
 
-Because `projects/cs2-dumper-cpp-standalone/config/signatures.cfg` currently contains the August 2026 candidates, notice that commits `e4c95bd` and `ae7d62a` updated three patterns (`dwPlantedC4`, `dwSensitivity`, `dwSoundSystem_engineViewData`) in November 2026:
+Commits `e4c95bd` and `ae7d62a` updated three patterns (`dwPlantedC4`, `dwSensitivity`, `dwSoundSystem_engineViewData`) in November 2026:
 
 ```text
 client.dll|dwPlantedC4|rva|none|488b05${'} 4532c0 4885c0 74? 443880
@@ -74,7 +74,7 @@ client.dll|dwSensitivity|rva|none|488d0d${[8]'} 0f57c9 0f28f0 f30f2ad7 f30f2acd 
 soundsystem.dll|dwSoundSystem_engineViewData|imm|none|0f1007 0f1147u1 0f104f10 0f114f? 0f104720 0f1187[4]
 ```
 
-This actually gives you a **live empirical validation case study** for the paper:
-1. Run the compiled `cs2-dumper.exe` with the August `signatures.cfg` on current CS2 to observe which roots fail visibly (fail-soft behavior);
-2. Prepend the 3 updated lines into `signatures.cfg` **without recompiling `cs2-dumper.exe`**;
-3. Re-run `cs2-dumper.exe` and `benchmark_dumpers.py` to demonstrate live config-only recovery and 100% symbol parity!
+To verify config-only recovery against builds >= 14201:
+1. Run `cs2-dumper.exe` with the August 2026 `signatures.cfg` and record which roots fail to match.
+2. Prepend the three updated entries above to `signatures.cfg` without recompiling `cs2-dumper.exe`.
+3. Re-run `cs2-dumper.exe` and `benchmark_dumpers.py` to confirm full offset recovery and symbol parity.

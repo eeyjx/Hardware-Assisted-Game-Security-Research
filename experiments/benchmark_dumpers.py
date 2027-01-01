@@ -9,10 +9,10 @@ Measures on Windows using kernel-level Win32 APIs (no third-party packages):
   2. Kernel + User CPU time (ms) via GetProcessTimes
   3. Exact process-lifetime Peak Working Set & Peak Private/Commit memory (MiB)
      via GetProcessMemoryInfo (PROCESS_MEMORY_COUNTERS_EX) before CloseHandle
-  4. Static binary footprint (MiB + SHA-256 provenance)
-  5. Automatic symbol-level output parity via analyze_version_drift.py
+  4. Static binary size (MiB) and SHA-256 hash
+  5. Symbol-level output parity via analyze_version_drift.py
 
-Fairness protocol:
+Benchmark protocol:
   - Both tools run against the same live process with identical output types
     (default: `-f hpp,json -n`) into clean per-run output directories.
   - Warm-up runs are discarded.
@@ -58,23 +58,22 @@ if str(_SCRIPT_DIR) not in sys.path:
 import analyze_version_drift as drift_mod  # noqa: E402
 
 
-# ---------------------------------------------------------------------------
 # Win32 process creation + kernel memory/time measurement (ctypes, stdlib only)
-# ---------------------------------------------------------------------------
-
 if sys.platform == "win32":
     from ctypes import wintypes
 
+    # Win32 flags for CreateFileW / CreateProcessW / WaitForSingleObject
     INFINITE = 0xFFFFFFFF
     WAIT_OBJECT_0 = 0x00000000
-    STARTF_USESTDHANDLES = 0x00000100
-    CREATE_NO_WINDOW = 0x08000000
+    STARTF_USESTDHANDLES = 0x00000100  # redirect child stdout/stderr to our log file handle
+    CREATE_NO_WINDOW = 0x08000000      # avoid flashing a console window per round
     GENERIC_WRITE = 0x40000000
     FILE_SHARE_READ = 0x00000001
     FILE_SHARE_WRITE = 0x00000002
     CREATE_ALWAYS = 2
     FILE_ATTRIBUTE_NORMAL = 0x00000080
 
+    # Struct layouts mirror WinBase.h / Psapi.h (must match exact field order and C types on x64).
     class SECURITY_ATTRIBUTES(ctypes.Structure):
         _fields_ = [
             ("nLength", wintypes.DWORD),
@@ -112,6 +111,7 @@ if sys.platform == "win32":
             ("dwThreadId", wintypes.DWORD),
         ]
 
+    # PeakWorkingSetSize = max resident RAM; PeakPagefileUsage = max private commit charge.
     class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
         _fields_ = [
             ("cb", wintypes.DWORD),
@@ -212,11 +212,13 @@ class RunSample:
 
 
 def _filetime_to_ms(ft: Any) -> float:
+    """Convert a Win32 FILETIME (100-nanosecond ticks split into low/high DWORDs) to milliseconds."""
     ticks = (int(ft.dwHighDateTime) << 32) | int(ft.dwLowDateTime)
-    return ticks / 10_000.0  # 100-ns intervals -> milliseconds
+    return ticks / 10_000.0
 
 
 def _sha256_file(path: Path) -> str:
+    """Stream a binary file in 64 KiB chunks and return its hex SHA-256 digest."""
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
@@ -244,9 +246,12 @@ def run_measured_process(
             "Kernel peak memory measurement requires Windows (Win32 GetProcessMemoryInfo)."
         )
 
+    # CreateProcessW may mutate the command-line buffer in place, so pass a writable unicode buffer.
     cmdline = subprocess.list2cmdline(list(cmd))
     cmdline_buf = ctypes.create_unicode_buffer(cmdline)
 
+    # Mark the log file handle inheritable so the child process can write stdout/stderr to it
+    # directly without risking a full pipe buffer deadlock.
     sa = SECURITY_ATTRIBUTES()
     sa.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
     sa.lpSecurityDescriptor = None
@@ -277,6 +282,7 @@ def run_measured_process(
 
     pi = PROCESS_INFORMATION()
 
+    # Measure wall time tightly around CreateProcessW -> WaitForSingleObject completion.
     t0 = time.perf_counter()
     created = _kernel32.CreateProcessW(
         None,
@@ -300,6 +306,7 @@ def run_measured_process(
         wait_res = _kernel32.WaitForSingleObject(pi.hProcess, timeout_ms)
         t1 = time.perf_counter()
         if wait_res != WAIT_OBJECT_0:
+            # Force-kill hung child and wait briefly so handles release cleanly.
             _kernel32.TerminateProcess(pi.hProcess, 124)
             _kernel32.WaitForSingleObject(pi.hProcess, 5000)
             raise TimeoutError(f"Process timed out after {timeout_s}s: {cmdline}")
@@ -307,6 +314,7 @@ def run_measured_process(
         exit_code = wintypes.DWORD(0)
         _kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code))
 
+        # Query OS-recorded peak memory counters before CloseHandle destroys the kernel EPROCESS stats.
         pmc = PROCESS_MEMORY_COUNTERS_EX()
         pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
         if not _psapi.GetProcessMemoryInfo(
@@ -316,6 +324,7 @@ def run_measured_process(
                 f"GetProcessMemoryInfo failed (error {ctypes.get_last_error()})"
             )
 
+        # Query exact kernel-mode and user-mode CPU times consumed over the child's lifetime.
         ft_create, ft_exit, ft_kernel, ft_user = (
             FILETIME(),
             FILETIME(),
@@ -334,6 +343,7 @@ def run_measured_process(
             kernel_ms = _filetime_to_ms(ft_kernel)
             user_ms = _filetime_to_ms(ft_user)
     finally:
+        # Always close thread, process, and redirected log handles to avoid leaks across rounds.
         _kernel32.CloseHandle(pi.hThread)
         _kernel32.CloseHandle(pi.hProcess)
         _kernel32.CloseHandle(log_handle)
@@ -476,7 +486,7 @@ def render_benchmark_markdown(summary: Dict[str, Any]) -> str:
 
     lines = [
         "# Head-to-Head Benchmark: Standalone C++20 vs. Upstream Rust `a2x/cs2-dumper`\n",
-        "## 1. Experimental Protocol & Binary Provenance\n",
+        "## 1. Benchmark Setup & Binary Metadata\n",
         f"- **Target process**: `{summary['config']['process_name']}`",
         f"- **Output types (both tools)**: `{summary['config']['file_types']}` (`--no-log-file` enabled on both)",
         f"- **Warm-up / Measured rounds**: {summary['config']['warmup']} warm-up (discarded), "
@@ -817,6 +827,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_self_test(_: argparse.Namespace) -> int:
+    """Verify Win32 memory/timing capture and parity checks using two mock Python child runs."""
     if sys.platform != "win32":
         print("[SKIP] Win32 GetProcessMemoryInfo self-test only runs on Windows.")
         return 0
@@ -824,6 +835,8 @@ def cmd_self_test(_: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="cs2_bench_selftest_") as tmp:
         root = Path(tmp)
         mock_script = root / "mock_dumper.py"
+        # Touch one byte per 4 KiB page so Windows commits real physical pages into the working set;
+        # without touching each page, OS lazy allocation keeps PeakWorkingSetSize artificially flat.
         mock_script.write_text(
             """
 import argparse, json, pathlib, time

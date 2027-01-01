@@ -30,6 +30,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+# Top-level non-schema JSON files emitted by both dumpers.
+# Any other *.json file in a dump directory is treated as a per-DLL Source 2 schema file
+# (e.g. client_dll.json, engine2_dll.json).
 RESERVED_JSON_FILES = {
     "info.json",
     "offsets.json",
@@ -37,6 +40,8 @@ RESERVED_JSON_FILES = {
     "interfaces.json",
 }
 
+# Core module-RVA entry points required by external read-only consumers (entity list,
+# local player pointers, view matrix, global vars, bomb state, build number).
 DEFAULT_CRITICAL_ROOTS = [
     ("client.dll", "dwEntityList"),
     ("client.dll", "dwLocalPlayerController"),
@@ -49,6 +54,7 @@ DEFAULT_CRITICAL_ROOTS = [
     ("engine2.dll", "dwNetworkGameClient"),
 ]
 
+# Core Source 2 schema fields dereferenced once the root pointers above are resolved.
 DEFAULT_CRITICAL_SCHEMA_FIELDS = [
     ("client.dll", "C_BaseEntity", "m_pGameSceneNode"),
     ("client.dll", "C_BaseEntity", "m_iHealth"),
@@ -65,20 +71,22 @@ DEFAULT_CRITICAL_SCHEMA_FIELDS = [
 
 @dataclass
 class SnapshotCorpus:
+    """In-memory normalized view of all symbol maps from a single CS2 dump directory."""
     label: str
     path: Path
     build_number: Optional[int]
     timestamp: str
-    offsets: Dict[str, int]           # "module::symbol" -> offset
-    buttons: Dict[str, int]           # "module::button" -> offset
-    interfaces: Dict[str, int]        # "module::interface" -> offset
-    schema_fields: Dict[str, int]     # "module::class::field" -> offset
-    schema_enums: Dict[str, int]      # "module::enum::member" -> value
-    schema_classes: Dict[str, Optional[str]]  # "module::class" -> parent
+    offsets: Dict[str, int]           # "module::symbol" -> module RVA
+    buttons: Dict[str, int]           # "module::button" -> module RVA
+    interfaces: Dict[str, int]        # "module::interface" -> module RVA
+    schema_fields: Dict[str, int]     # "module::class::field" -> byte offset within class
+    schema_enums: Dict[str, int]      # "module::enum::member" -> integer enumerator value
+    schema_classes: Dict[str, Optional[str]]  # "module::class" -> parent class name or None
 
 
 @dataclass
 class LayerDiffStats:
+    """Summary metrics for comparing one semantic layer between two builds or tools."""
     layer: str
     total_before: int
     total_after: int
@@ -87,18 +95,22 @@ class LayerDiffStats:
     changed: int
     added: int
     removed: int
-    drift_rate_pct: float       # changed / common * 100
-    churn_rate_pct: float       # (changed + added + removed) / union * 100
+    drift_rate_pct: float       # changed / common * 100 (value shift among surviving keys)
+    churn_rate_pct: float       # (changed + added + removed) / union * 100 (total turnover)
     stability_rate_pct: float   # unchanged / common * 100
 
 
 def _load_json(path: Path) -> Any:
+    """Read and parse a UTF-8 JSON file."""
     with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
 
 
 def _flatten_two_level_map(data: Any) -> Dict[str, int]:
-    """Flatten `{module: {symbol: int_offset}}` JSON objects into `module::symbol -> offset`."""
+    """Flatten `{module: {symbol: int_offset}}` JSON objects into `module::symbol -> offset`.
+
+    Rejects booleans explicitly because `bool` is a subclass of `int` in Python.
+    """
     out: Dict[str, int] = {}
     if not isinstance(data, dict):
         return out
@@ -116,6 +128,7 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
     if not snapshot_dir.is_dir():
         raise FileNotFoundError(f"Snapshot directory not found: {snapshot_dir}")
 
+    # 1. Read build number and ISO timestamp from info.json if available.
     build_number: Optional[int] = None
     timestamp = ""
     info_path = snapshot_dir / "info.json"
@@ -129,6 +142,7 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
             if isinstance(ts, str):
                 timestamp = ts
 
+    # 2. Load the three flat two-level maps (module -> symbol -> integer offset).
     offsets = (
         _flatten_two_level_map(_load_json(snapshot_dir / "offsets.json"))
         if (snapshot_dir / "offsets.json").is_file()
@@ -145,6 +159,8 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
         else {}
     )
 
+    # 3. Walk all remaining per-DLL schema JSONs (e.g. client_dll.json, server_dll.json).
+    # Each file maps `{dll_name: {"classes": {...}, "enums": {...}}}`.
     schema_fields: Dict[str, int] = {}
     schema_enums: Dict[str, int] = {}
     schema_classes: Dict[str, Optional[str]] = {}
@@ -163,6 +179,8 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
                 for cls_name, cls_data in classes.items():
                     if not isinstance(cls_data, dict):
                         continue
+                    # Replace nested C++ "::" inside class names with "__" so our own "::"
+                    # key separator stays unambiguous across both C++ and Rust outputs.
                     norm_cls = cls_name.replace("::", "__")
                     parent = cls_data.get("parent")
                     schema_classes[f"{module_name}::{norm_cls}"] = (
@@ -193,6 +211,7 @@ def load_snapshot(snapshot_dir: Path) -> SnapshotCorpus:
                                     f"{module_name}::{norm_enum}::{member_name}"
                                 ] = member_val
 
+    # Fall back to the directory name when info.json does not contain a build number.
     label = (
         f"build_{build_number}" if build_number is not None else snapshot_dir.name
     )
@@ -224,6 +243,7 @@ def diff_mapping(
     removed_keys = sorted(keys_before - keys_after)
     union_count = len(keys_before | keys_after)
 
+    # Compare every symbol present in both snapshots and record signed hex deltas for shifts.
     changed_entries: List[Dict[str, Any]] = []
     unchanged = 0
     for k in common_keys:
@@ -246,6 +266,7 @@ def diff_mapping(
     added = len(added_keys)
     removed = len(removed_keys)
 
+    # Guard against empty maps (e.g. a layer missing from both snapshots).
     drift_pct = (changed / common * 100.0) if common > 0 else 0.0
     stability_pct = (unchanged / common * 100.0) if common > 0 else 0.0
     churn_pct = (
@@ -340,6 +361,7 @@ def analyze_pair(
 
 
 def _classify_critical(va: Optional[int], vb: Optional[int]) -> str:
+    """Classify a single tracked symbol across two builds as absent, added, removed, unchanged, or moved."""
     if va is None and vb is None:
         return "absent"
     if va is None:
@@ -439,10 +461,12 @@ def render_drift_latex(cumulative: Dict[str, Any]) -> str:
 
 
 def cmd_drift(args: argparse.Namespace) -> int:
+    """CLI handler for `drift`: sort snapshots chronologically and write MD/LaTeX/JSON/CSV reports."""
     snapshots = [load_snapshot(Path(p)) for p in args.snapshots]
     if len(snapshots) < 2:
         raise SystemExit("Error: 'drift' requires at least 2 snapshot directories.")
 
+    # Order snapshots by build_number first, then timestamp, then folder name for deterministic diffs.
     snapshots.sort(
         key=lambda s: (
             s.build_number if s.build_number is not None else -1,
@@ -451,6 +475,7 @@ def cmd_drift(args: argparse.Namespace) -> int:
         )
     )
 
+    # Compute both adjacent transitions (i -> i+1) and the full-window cumulative diff (0 -> -1).
     consecutive = [
         analyze_pair(snapshots[i], snapshots[i + 1])
         for i in range(len(snapshots) - 1)
@@ -551,9 +576,11 @@ def cmd_drift(args: argparse.Namespace) -> int:
 
 
 def cmd_compare_upstream(args: argparse.Namespace) -> int:
+    """CLI handler for `compare-upstream`: check symbol-level parity against upstream a2x output."""
     standalone = load_snapshot(Path(args.standalone))
     upstream = load_snapshot(Path(args.upstream))
 
+    # Treat upstream as the reference ("before") and standalone as the candidate ("after").
     layers = [
         ("module_rva_offsets", upstream.offsets, standalone.offsets),
         ("buttons", upstream.buttons, standalone.buttons),
@@ -571,6 +598,8 @@ def cmd_compare_upstream(args: argparse.Namespace) -> int:
         stats, diffs = diff_mapping(layer_name, up_map, st_map)
         up_keys = set(up_map.keys())
         st_keys = set(st_map.keys())
+        # common_agreement_pct checks exact equality on shared keys;
+        # upstream_exact_recall_pct also penalizes keys present in upstream but missing in standalone.
         agreement_pct = (
             (stats.unchanged / stats.common * 100.0) if stats.common > 0 else 100.0
         )
@@ -658,6 +687,7 @@ def cmd_compare_upstream(args: argparse.Namespace) -> int:
 
 
 def cmd_self_test(_: argparse.Namespace) -> int:
+    """Create two synthetic dump directories in a temp dir and verify drift + parity assertions."""
     with tempfile.TemporaryDirectory(prefix="cs2_drift_selftest_") as tmp:
         root = Path(tmp)
         b1 = root / "build_14175"

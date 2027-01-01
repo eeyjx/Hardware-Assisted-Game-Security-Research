@@ -358,7 +358,7 @@ If signature errors 20–25 occur, re-run build identification and static analys
 Source recovery directories:
 
 ```text
-<LOCAL_WORKSPACE>\backup_before_codex_20260806
+<LOCAL_WORKSPACE>\backup_baseline_20260806
 <LOCAL_WORKSPACE>\backup_before_tick_runtime_20260812
 ```
 

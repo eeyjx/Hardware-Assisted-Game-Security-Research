@@ -202,7 +202,7 @@ class MemProcFsBackend(DmaBackend):
         except Exception as vmm_exc:
             info["error"] = f"Vmm init failed: {vmm_exc}"
 
-        # Stage B: If Vmm failed (expected when IOMMU / VT-d blocks DRAM reads!),
+        # Stage B: If Vmm failed (expected when IOMMU / VT-d blocks DRAM reads),
         # probe raw LeechCore transport directly to distinguish "IOMMU blocked DRAM"
         # from "USB/FPGA cable disconnected".
         try:
@@ -267,6 +267,11 @@ class MemProcFsBackend(DmaBackend):
         return ranges
 
     def read_phys(self, pa: int, size: int, nocache: bool = True) -> bytes:
+        """Read `size` bytes from physical address `pa`.
+
+        When `nocache=True`, passes FLAG_NOCACHE | FLAG_NOCACHEPUT so MemProcFS
+        issues real bus/file reads instead of serving stale cached pages.
+        """
         flags = 0
         if nocache and self._mpf is not None:
             flags |= getattr(self._mpf, "FLAG_NOCACHE", 0)
@@ -332,6 +337,11 @@ class MemProcFsBackend(DmaBackend):
     def scatter_read_virt(
         self, pid: int, requests: Sequence[Tuple[int, int]], nocache: bool = True
     ) -> List[bytes]:
+        """Batch multiple `(va, size)` reads into one MemProcFS scatter-gather transaction.
+
+        Preparing all reads first and executing once amortizes USB3/PCIe TLP round-trip
+        overhead across the entire batch.
+        """
         if self._vmm is None:
             return [b"" for _ in requests]
         flags = 0
@@ -382,7 +392,7 @@ class MockDmaBackend(DmaBackend):
             pe[i] = (i * 37 + 13) & 0xFF
         self._pe_page = bytes(pe)
 
-        # Build an authentic in-memory 4-level x86-64 paging hierarchy in mock physical RAM
+        # Build an in-memory 4-level x86-64 paging hierarchy in mock physical RAM.
         self._phys_pages: Dict[int, bytearray] = {}
         self._build_mock_page_tables()
 
@@ -413,6 +423,11 @@ class MockDmaBackend(DmaBackend):
         struct.pack_into("<Q", self._ensure_page(pt_pa), pt_i * 8, (pa & ~0xFFF) | flags)
 
     def _build_mock_page_tables(self) -> None:
+        """Populate mock physical pages and page tables for client.dll and engine2.dll.
+
+        Leaves every 4th page of client.dll unmapped (24 resident, 8 non-resident) to test
+        the residency census, and marks data pages NX (bit 63 = 1 -> 0x8000000000000007).
+        """
         # Map client.dll base + 24 pages (leaving 8 pages non-resident to test census)
         for p in range(32):
             if p % 4 == 3:
@@ -525,6 +540,7 @@ class MockDmaBackend(DmaBackend):
 
 # Experiment 1: Same-Host IOMMU / VT-d A/B Probe
 def is_valid_pe_header(buf: bytes) -> bool:
+    """Verify DOS 'MZ' magic and, if within buffer bounds, the 'PE\\0\\0' NT signature at e_lfanew."""
     if len(buf) < 0x40 or buf[0:2] != b"MZ":
         return False
     e_lfanew = struct.unpack_from("<I", buf, 0x3C)[0]
@@ -544,6 +560,16 @@ def run_iommu_probe(
     offsets_map: Dict[str, Dict[str, int]],
     host_posture_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    """Run the 5-stage IOMMU A/B diagnostic funnel on the given backend.
+
+    Stages evaluated in order:
+      1. FPGA/USB transport attaches (`open_info.fpga_transport_attached`).
+      2. Raw physical 4 KiB reads return non-trivial (not all-0x00 / all-0xFF) data.
+      3. MemProcFS resolves Windows kernel DTB and physical memory map.
+      4. Target process & module resolve via V2P and yield a valid PE header.
+      5. Optional CS2 semantic roots (`dwBuildNumber`, `dwEntityList`, `dwLocalPlayerController`)
+         fall inside plausible build/user-space pointer ranges.
+    """
     t0 = time.perf_counter()
     open_info = backend.open(device)
     init_ms = (time.perf_counter() - t0) * 1000.0
@@ -580,7 +606,9 @@ def run_iommu_probe(
         memmap = backend.phys_memmap()
         total_phys_bytes = sum(sz for _, sz in memmap)
 
-        # Pick safe physical probe addresses (from memmap if available, else standard low RAM pages)
+        # Stage 2: Sample `phys_probes` 4 KiB pages across physical RAM.
+        # Under IOMMU/VT-d blocking, PCIe memory reads typically return all-0xFF or all-0x00
+        # or short reads (< 4096 B), so non-trivial page count separates blocked vs readable DRAM.
         probe_addrs: List[int] = []
         if memmap:
             for base, sz in memmap:
@@ -651,7 +679,8 @@ def run_iommu_probe(
             }
             result["stages"]["stage4_process_v2p_pe_valid"] = pe_valid
 
-            # Stage 5 (optional): Check known CS2 semantic offsets (strictly read-only)
+            # Stage 5 (optional): Verify known CS2 semantic offsets fall in sane value ranges
+            # (build number in [13000..20000], canonical x64 user-space pointers in [0x10000..0x7FFFFFFFFFFF]).
             if offsets_map and pe_valid:
                 sem: Dict[str, Any] = {}
                 checks_passed = 0
@@ -803,7 +832,9 @@ def run_dma_benchmark(
                 bench_pa = pa + 0x100000
                 break
 
-        # B1: Sequential physical throughput (N rounds per block size)
+        # B1: Sequential physical read throughput across 4 KiB .. 4 MiB block sizes.
+        # Each round shifts the base physical address by 4 KiB modulo 256 KiB to reduce
+        # hardware/host cache reuse between back-to-back iterations.
         for sz in block_sizes:
             label = f"{sz // 1024}KiB" if sz < 1024 * 1024 else f"{sz // (1024 * 1024)}MiB"
             lat_ms_list: List[float] = []
@@ -860,7 +891,8 @@ def run_dma_benchmark(
         base = mod["base"]
         mod_size = max(mod["size"], 256 * 4096)
 
-        # Build K non-contiguous 64-byte offsets inside the first 1 MiB of module (distinct pages)
+        # Space K 64-byte reads across distinct 4 KiB pages within the first 1 MiB of the module
+        # so single reads pay one V2P + bus round-trip per page while scatter-gather batches them.
         scatter_reqs: List[Tuple[int, int]] = [
             (base + (i * 4096) % min(mod_size - 64, 1024 * 1024), 64)
             for i in range(scatter_count)
@@ -938,7 +970,9 @@ def run_dma_benchmark(
                 }
             )
 
-        # B4: Paged-out / resident page observability probe across module image
+        # B4: Strided page-residency probe across the target module image.
+        # Spreads `page_sample_count` 4 KiB reads evenly across `mod_size` to estimate what
+        # fraction of module pages are resident vs paged out / unmapped.
         stride = max(4096, (mod_size // max(page_sample_count, 1)) & ~0xFFF)
         sample_reqs = [(base + i * stride, 4096) for i in range(page_sample_count) if i * stride + 4096 <= mod_size]
         sampled = backend.scatter_read_virt(pid, sample_reqs, nocache=True)
@@ -1051,7 +1085,12 @@ def run_dma_benchmark(
 def capture_win32_rpm_snapshot(
     process_name: str, offsets_map: Dict[str, Dict[str, int]]
 ) -> Dict[str, Any]:
-    """Strictly read-only Win32 ReadProcessMemory snapshot (target host)."""
+    """Strictly read-only Win32 ReadProcessMemory snapshot (target host).
+
+    Uses Toolhelp32 snapshots (`TH32CS_SNAPPROCESS` / `TH32CS_SNAPMODULE`) to resolve
+    PID and module base addresses, then opens the target process with `PROCESS_VM_READ`
+    and `PROCESS_QUERY_INFORMATION` only (no write rights).
+    """
     if os.name != "nt":
         raise RuntimeError("snapshot-rpm requires Windows.")
 
@@ -1102,7 +1141,8 @@ def capture_win32_rpm_snapshot(
     ]
     kernel32.ReadProcessMemory.restype = wintypes.BOOL
 
-    # 1. Find PID
+    # 1. Enumerate processes via Toolhelp32 snapshot to find the target PID.
+    # Win32 requires setting `dwSize` before calling Process32FirstW / Module32FirstW.
     snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snap == INVALID_HANDLE_VALUE:
         raise RuntimeError("CreateToolhelp32Snapshot(PROCESS) failed")
@@ -1141,10 +1181,12 @@ def capture_win32_rpm_snapshot(
     finally:
         kernel32.CloseHandle(msnap)
 
+    # Open process strictly read-only (no PROCESS_VM_WRITE / PROCESS_VM_OPERATION rights).
     hproc = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
     if not hproc:
         raise RuntimeError(f"OpenProcess(READ_ONLY, PID={pid}) failed")
 
+    # Wrapper around ReadProcessMemory returning the exact slice of bytes actually read.
     def rpm(addr: int, size: int) -> bytes:
         buf = (ctypes.c_ubyte * size)()
         read_n = ctypes.c_size_t(0)
@@ -1286,8 +1328,8 @@ def walk_x86_64_v2p(
     pt_cache: Optional[Dict[int, bytes]] = None,
 ) -> Dict[str, Any]:
     """
-    Executes an authentic x86-64 4-level page-table walk using ONLY raw physical
-    memory reads starting from CR3 (DTB). Supports 1 GiB, 2 MiB, and 4 KiB pages.
+    Perform a 4-level x86-64 page-table walk using only raw physical memory
+    reads starting from CR3 (DTB). Supports 1 GiB, 2 MiB, and 4 KiB pages.
 
     Bit layout checked at each level:
       - Bit 0 (0x01): Present (P). If 0, page is paged-out / unmapped and walk stops.
@@ -1295,6 +1337,11 @@ def walk_x86_64_v2p(
       - Bit 2 (0x04): User/Supervisor (U/S).
       - Bit 7 (0x80): Page Size (PS). If 1 in PDPTE -> 1 GiB page; if 1 in PDE -> 2 MiB page.
       - Bit 63      : No-Execute (NX / XD).
+
+    Physical frame masks by page size:
+      - 1 GiB (PDPTE, PS=1): base bits 51:30 (`0x000FFFFFC0000000`) | VA offset bits 29:0 (`0x3FFFFFFF`)
+      - 2 MiB (PDE,   PS=1): base bits 51:21 (`0x000FFFFFFFE00000`) | VA offset bits 20:0 (`0x1FFFFF`)
+      - 4 KiB (PTE)        : base bits 51:12 (`PTE_ADDR_MASK`)      | VA offset bits 11:0 (`0xFFF`)
     """
     def read_pt_entry(table_pa: int, index: int) -> Optional[int]:
         """Read the 8-byte entry at `index` (0..511) inside a 4 KiB physical page table."""
@@ -1422,6 +1469,14 @@ def run_v2p_audit(
     out_dir: Path,
     rpm_json_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    """Run raw-physical 4-level V2P traces, full-module residency census, and optional RPM cross-check.
+
+    1. Walks CR3 -> PML4E -> PDPTE -> PDE -> PTE uncached for each module PE header and
+       configured CS2 offset, comparing raw physical reads against MemProcFS VMM virtual reads.
+    2. Sweeps every 4 KiB page across each target module (with 4 KiB page-table caching) to
+       count resident (`Present=1`) vs non-resident (`Present=0`) pages and breakdown fail levels.
+    3. If `--rpm-json` is provided, checks exact byte/root agreement with the Win32 RPM snapshot.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     open_info = backend.open(device)
     if not open_info.get("vmm_initialized"):

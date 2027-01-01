@@ -1,40 +1,33 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 r"""
-Non-circular empirical evaluation of SchemaGuard and Windows per-device DMA-remapping policy census:
+Evaluation harness for SchemaGuard (4-stage dump verifier) and Windows host DMA-remapping policy census.
 
-Methodological guarantees addressing third-round artifact review:
-  1. Pre-Evaluation Detector-Independent Ground-Truth Oracle (`annotate_upstream_ground_truth()`):
-     Labels all 59 upstream `a2x/cs2-dumper` archived builds BEFORE running SchemaGuard, using
-     two strictly cross-module / cross-timeline oracle criteria that a single-build verifier
-     like SchemaGuard never accesses (zero rule overlap with SchemaGuard Stages 1-3):
-       - GT-1 (Cross-DLL Class-as-Enum Type Collision): `output/meshsystem_dll.json` enum keys are
-         100% (17/17) verbatim C++ classes belonging to `pulse_system.dll` (`CPulseCell_*`),
-         uniquely isolating all 14 early corrupted snapshots (`14121..14131, 14134..14137`);
-       - GT-3 (59-Build Single-Snapshot Ephemeral Zero-Member Enum): Across all 59 archived builds
-         and 18 modules, an enum has 0 members AND appears in 1 and only 1 build before disappearing,
-         uniquely isolating all 4 later corrupted snapshots (`14169, 14174, 14177, 14181`:
-         `_4z__`, `__4z__`, `___q__`, `_P__x_`, `_h__x_`, `_u__x_`, `_G4___`, `_C__P_`,
-         with Build 14181 independently cross-checked against our primary C++20 dump).
-     Empty-string JSON identifiers/parents (`""`, GT-2) are recorded separately purely as secondary
-     corroboration on the 14 GT-1 snapshots and are NOT needed or used to assign `GT_CORRUPT`.
-  2. Exact Build-Number Temporal Split & Zero Double-Counting:
-       - Upstream Archive (`n = 59` builds, Builds 14121..14201) is split strictly at `bn <= 14166`
-         vs. `bn >= 14167`:
-           * Early Window (`Builds 14121..14166`, `n = 32`): `18` GT-clean Calibration (Train) builds
-             (`14132, 14133, 14138..14166`) + `14` GT-corrupt builds (`14121..14131, 14134..14137`);
-           * Out-of-Sample Test Window (`Builds 14168..14201`, `n = 27`): `23` GT-clean Test builds +
-             `4` GT-corrupt builds (`14169, 14174, 14177, 14181`).
-       - Author Primary C++20 Steam Rollback Suite (`n = 8` builds, `14088..14202`) is evaluated as
-         a completely separate arm (0 overlap or double-counting with the 27 upstream test builds!).
-       - Explicitly distinguishes rule design (alignment in `{1,2,4,8}` and `FIELD_IDENT_RE` informed
-         by early-window failure analysis) from out-of-sample numeric threshold calibration (`min_modules`,
-         `max_rva`, `max_field_offset`, `min_m_prefix_ratio`).
-  3. Accurate Build 14141 Cross-Language Audit & WDK `DEVPKEY_Device_DmaRemappingPolicy` Semantics:
-       - Labels Rust Build 14141 evaluation explicitly as `simulated_rust_from_utf8_lossy` (applying
-         upstream `src/analysis/schemas.rs:129` `read_utf8_lossy` byte-replacement to Build 14141 bytes);
-       - Labels `DEVPKEY_Device_DmaRemappingPolicy == None` accurately as `no_driver_optin_policy_reported`
-         per Microsoft WDK documentation rather than asserting physical absence of subsystem IOMMU translation.
+What this script evaluates:
+  1. Independent Ground-Truth Labeling (`annotate_upstream_ground_truth`):
+     Labels all 59 archived builds in `a2x/cs2-dumper` before calibrating or running SchemaGuard,
+     using cross-module and cross-timeline signals unavailable to single-build verification:
+       - GT-1 (Cross-DLL class-as-enum collision): `meshsystem_dll.json` enum keys are verbatim
+         C++ classes from `pulse_system.dll` (`CPulseCell_*`), identifying 14 early corrupted builds
+         (`14121..14131, 14134..14137`).
+       - GT-3 (Single-build ephemeral zero-member enum): an enum has 0 members and appears in only
+         one build across the 59-build history, identifying 4 later corrupted builds (`14169, 14174,
+         14177, 14181`).
+       - GT-2 (empty-string identifier/parent `""`) is logged separately as secondary corroboration
+         and is not used to assign the ground-truth label.
+  2. Temporal Train / Test Split:
+       - Early window (`build <= 14166`, n = 32): 18 GT-clean calibration builds (`14132, 14133,
+         14138..14166`) + 14 GT-corrupt builds.
+       - Out-of-sample test window (`build >= 14167`, n = 27: `14168..14201`): 23 GT-clean +
+         4 GT-corrupt builds.
+       - Local C++20 rollback dumps (`dumps/cpp_build_*`) are evaluated in a separate block.
+  3. Build 14141 Raw vs Lossy UTF-8 Audit & 300-Trial Fault Injection (`S1`..`S6`):
+       - Audits all 18 schema modules of Build 14141 under both raw C++20 output and simulated Rust
+         `String::from_utf8_lossy` byte replacement (`src/analysis/schemas.rs:129`).
+       - Benchmarks 22-file verification latency (N = 30) and Stage 4 anchor-pin replay detection.
+  4. Read-Only Host DMA-Remapping Policy Census (`query_host_dma_policy_once`):
+       - Queries ACPI `IVRS`/`DMAR` table sizes, Kernel DMA Protection (`0xCA`), Code Integrity /
+         HVCI flags (`0x67`), and per-device `DEVPKEY_Device_DmaRemappingPolicy` via Win32 ctypes.
 """
 
 from __future__ import annotations
@@ -48,8 +41,10 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
 import subprocess
+import sys
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -61,6 +56,7 @@ UPSTREAM_GIT = pathlib.Path(
 )
 OUT_DIR = REPO / "results" / "defense_eval"
 
+# Core module RVAs that must exist in offsets.json for downstream readers to operate.
 REQUIRED_ROOTS = [
     ("client.dll", "dwEntityList"),
     ("client.dll", "dwLocalPlayerController"),
@@ -70,6 +66,7 @@ REQUIRED_ROOTS = [
     ("engine2.dll", "dwBuildNumber"),
 ]
 
+# Core client.dll schema fields that must exist in client_dll.json.
 REQUIRED_SCHEMA_ANCHORS = [
     ("client.dll", "C_BaseEntity", "m_iHealth"),
     ("client.dll", "C_BaseEntity", "m_iTeamNum"),
@@ -78,8 +75,11 @@ REQUIRED_SCHEMA_ANCHORS = [
     ("client.dll", "CCSPlayerController", "m_hPlayerPawn"),
 ]
 
+# C++ type/class/enum names may contain template/scope/pointer tokens (e.g. `CHandle<C_BaseEntity>`).
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_:<>, \*&\[\]]*$")
+# Struct fields, enum members, and offset symbols must be plain C identifiers.
 FIELD_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Flag raw C0 control bytes (0x00-0x1F) while allowing normal JSON whitespace (\t=0x09, \n=0x0A, \r=0x0D).
 C0_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 NON_SCHEMA_JSONS = ("info.json", "offsets.json", "buttons.json", "interfaces.json")
 
@@ -197,9 +197,9 @@ def annotate_upstream_ground_truth(
         if has_empty_parent:
             corroborating_notes.append("GT2_corroborating_empty_string_parent")
 
-        # Programmatic check: GT-1 and GT-3 alone uniquely cover 100% of snapshots exhibiting GT-2 empty strings!
+        # Verify GT-1 and GT-3 already cover every build that exhibits GT-2 empty strings.
         assert not corroborating_notes or len(primary_reasons) > 0, (
-            f"Build {bn} had GT-2 empty strings without GT-1/GT-3 primary evidence!"
+            f"Build {bn} had GT-2 empty strings without GT-1/GT-3 primary evidence"
         )
 
         gt_labels[bn] = {
@@ -240,11 +240,13 @@ def calibrate_schemaguard_from_train(train_raw_corpora: List[Tuple[int, Dict[str
     client_m_ratios: List[float] = []
     enum_alignments_seen = set()
 
+    # Collect baseline structural distributions across the 18 GT-clean training builds.
     for bn, rmap in train_raw_corpora:
         parsed = {k: json.loads(v.decode("utf-8")) for k, v in rmap.items() if k.endswith(".json")}
         sfiles = [k for k in parsed if k not in NON_SCHEMA_JSONS]
         mod_counts.append(len(sfiles))
 
+        # Track highest observed module RVA in offsets.json.
         offs = parsed.get("offsets.json", {})
         for mod, entries in offs.items():
             if isinstance(entries, dict):
@@ -252,6 +254,8 @@ def calibrate_schemaguard_from_train(train_raw_corpora: List[Tuple[int, Dict[str
                     if isinstance(val, int) and val > 0:
                         max_rva_seen = max(max_rva_seen, val)
 
+        # Scan every schema DLL to record valid enum alignments, max class field offset,
+        # and the share of client.dll fields starting with Source 2 Hungarian prefixes (m_/s_/n_).
         c_total, c_mpref = 0, 0
         for sf in sfiles:
             sobj = parsed[sf]
@@ -327,6 +331,7 @@ def verify_single_schema_module(
         if not isinstance(classes, dict) or not isinstance(enums, dict):
             return False, "Stage2_Structural_Lexical", f"{mod}: classes/enums not dict"
 
+        # Stage 2: Check top-level module object, class/enum dicts, and C++ identifier syntax.
         total_fields_in_mod = 0
         nonzero_fields_in_mod = 0
         for cls_name, cdata in classes.items():
@@ -344,6 +349,7 @@ def verify_single_schema_module(
                 if isinstance(foff, int) and not isinstance(foff, bool) and foff > 0:
                     nonzero_fields_in_mod += 1
 
+        # Stage 2 & 3 on enums: check member names and verify alignment is in {1, 2, 4, 8}.
         for ename, edata in enums.items():
             if not isinstance(ename, str) or not IDENT_RE.match(ename):
                 return False, "Stage2_Structural_Lexical", f"illegal enum identifier {ename!r}"
@@ -359,6 +365,8 @@ def verify_single_schema_module(
                     f"invalid enum alignment {ename} (alignment={edata.get('alignment')}, type={edata.get('type')})",
                 )
 
+        # Stage 3 wipeout checks: catch null fields pointer (classes exist but 0 total fields)
+        # or struct misalignment collapsing every field offset to 0.
         if th.require_nonempty_fields_when_classes_present and len(classes) >= 1 and total_fields_in_mod == 0:
             return (
                 False,
@@ -372,6 +380,7 @@ def verify_single_schema_module(
                 f"{mod}: all {total_fields_in_mod} fields collapsed to offset 0",
             )
 
+        # Stage 3 parent and field-offset bounds checks (reject self-inheritance and garbage offsets).
         for cls_name, cdata in classes.items():
             parent = cdata.get("parent")
             if parent is not None and (not isinstance(parent, str) or parent == cls_name or not IDENT_RE.match(parent)):
@@ -429,12 +438,14 @@ def verify_dump_bytes_dict(
             f"insufficient schema modules ({len(schema_files)} < {th.min_schema_modules})",
         )
 
+    # Verify required root offsets exist in offsets.json before scanning schema modules.
     offsets_obj = parsed["offsets.json"]
     for mod, sym in REQUIRED_ROOTS:
         if not isinstance(offsets_obj.get(mod), dict) or sym not in offsets_obj[mod]:
             return False, "Stage2_Structural_Lexical", f"missing required root {mod}::{sym}"
 
     if require_schemas:
+        # Check required core client.dll anchor fields and validate C++ identifier syntax across all schema DLLs.
         cjson = parsed.get("client_dll.json", {})
         cscope = cjson.get("client.dll", {}) if isinstance(cjson, dict) else {}
         cclasses = cscope.get("classes", {}) if isinstance(cscope, dict) else {}
@@ -482,7 +493,9 @@ def verify_dump_bytes_dict(
                 f"client.dll Hungarian prefix density {c_mpref_f/c_tot_f:.3f} < {th.min_client_m_prefix_ratio:.3f}",
             )
 
-    # Stage 3: Semantic plausibility checks (RVA/field bounds, valid enum alignment, null-field wipeout)
+    # Stage 3: Semantic plausibility checks.
+    # Reject out-of-range RVAs, root RVAs landing inside the PE header (< min_root_rva = 0x1000),
+    # invalid enum alignments, cyclic/illegal parent links, and null-fields/zero-collapse wipeouts.
     req_root_set = set(REQUIRED_ROOTS)
     for mod, entries in offsets_obj.items():
         if not isinstance(entries, dict):
@@ -568,7 +581,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
             if isinstance(info.get("build_number"), int):
                 by_bn[info["build_number"]] = sha
 
-    # Keep the 59 upstream archived builds (14121..14201) strictly separate from author C++20 dumps (zero double-counting!)
+    # Load the 59 upstream archived builds (14121..14201) separately from local C++20 dumps.
     upstream_59: List[Tuple[int, str, Dict[str, bytes]]] = []
     for bn, sha in sorted(by_bn.items()):
         rmap = {}
@@ -579,12 +592,12 @@ def evaluate_schemaguard() -> Dict[str, Any]:
         upstream_59.append((bn, f"a2x_{sha[:7]}", rmap))
     reader.close()
 
-    # Step 0: Freeze independent Ground-Truth annotations BEFORE running or calibrating SchemaGuard!
+    # Label all 59 builds with the cross-build oracle before calibrating or running SchemaGuard.
     gt_oracle = annotate_upstream_ground_truth(upstream_59)
 
-    # Exact build-number temporal split on the 59 upstream builds:
-    #   Early Window (bn <= 14166, n = 32): 18 GT_CLEAN Train builds + 14 GT_CORRUPT builds
-    #   Out-of-Sample Test Window (bn >= 14167, n = 27: Builds 14168..14201): 23 GT_CLEAN + 4 GT_CORRUPT
+    # Split upstream builds chronologically at build 14166:
+    #   Early window (<= 14166, n = 32): 18 GT_CLEAN calibration builds + 14 GT_CORRUPT builds
+    #   Test window  (>= 14167, n = 27, builds 14168..14201): 23 GT_CLEAN + 4 GT_CORRUPT builds
     early_upstream_32 = [(bn, lbl, rm) for bn, lbl, rm in upstream_59 if bn <= 14166]
     test_upstream_27 = [(bn, lbl, rm) for bn, lbl, rm in upstream_59 if bn >= 14167]
     assert len(early_upstream_32) == 32 and len(test_upstream_27) == 27
@@ -595,7 +608,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
 
     th = calibrate_schemaguard_from_train(clean_train_18)
 
-    # Evaluate against frozen pre-annotated Ground Truth (no detector self-labeling!)
+    # Score SchemaGuard against the pre-computed ground-truth labels on train, early-corrupt, and test sets.
     train_fp = 0
     for bn, rm in clean_train_18:
         ok, _, _ = verify_dump_bytes_dict(rm, th, pinned_digest=None, require_schemas=True)
@@ -638,7 +651,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
             else:
                 test_fn += 1
 
-    # Separate Arm: Author Primary C++20 Official Steam Rollbacks (8 builds: 14088..14202, zero overlap with upstream_59!)
+    # Evaluate local C++20 dumps from Steam rollbacks separately from the upstream archive.
     cpp_valid_5_dirs = [
         (14167, REPO / "dumps" / "cpp_build_1.41.6.7"),
         (14181, REPO / "dumps" / "cpp_build_1.41.8.1"),
@@ -744,6 +757,8 @@ def evaluate_schemaguard() -> Dict[str, Any]:
         for trial in range(trials_per_sc):
             mut = dict(ref_14202_map)
             if sc_name == "S1_Raw_ABI_Shift_Plus8_Cpp":
+                # Cycle across three observed raw C++ failure modes: non-UTF8 garbage byte,
+                # empty field name paired with a huge garbage offset, or wiped class fields.
                 mode = trial % 3
                 tf = nonempty_nonclient_mods[int(rng.integers(0, len(nonempty_nonclient_mods)))]
                 if mode == 0:
@@ -765,6 +780,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
                     mut[tf] = json.dumps(sobj).encode("utf-8")
 
             elif sc_name == "S2_Sim_Lossy_UTF8_Shift_Rust":
+                # Simulate Rust `from_utf8_lossy` turning bad bytes into U+FFFD replacement chars or "".
                 tf = nonempty_nonclient_mods[int(rng.integers(0, len(nonempty_nonclient_mods)))]
                 sobj = copy.deepcopy(parsed_ref[tf])
                 mod = next(iter(sobj.keys()))
@@ -774,9 +790,11 @@ def evaluate_schemaguard() -> Dict[str, Any]:
                 mut[tf] = json.dumps(sobj, ensure_ascii=False).encode("utf-8")
 
             elif sc_name == "S3_Valid_ASCII_Rdata_Collision":
+                # Valid ASCII strings from .rdata that pass identifier regexes but drop Hungarian m_/s_/n_ density.
                 mut["client_dll.json"] = s3_base_bytes.replace(b"RdataSymbol_", f"RdataSym{trial}_".encode("utf-8"))
 
             elif sc_name == "S4_Null_Fields_Ptr_Zero_Wipeout":
+                # Null fields pointer inside SchemaClassInfoData clears every class field map in one DLL.
                 tf = nonempty_nonclient_mods[trial % len(nonempty_nonclient_mods)]
                 sobj = copy.deepcopy(parsed_ref[tf])
                 mod = next(iter(sobj.keys()))
@@ -785,11 +803,14 @@ def evaluate_schemaguard() -> Dict[str, Any]:
                 mut[tf] = json.dumps(sobj).encode("utf-8")
 
             elif sc_name == "S5_TypeScopes_Partial_Abort":
+                # Early loop abort during SchemaSystem TypeScopes traversal drops 9-15 schema JSON files.
                 drop_n = int(rng.integers(9, 16))
                 for df in rng.choice(schema_fnames, size=drop_n, replace=False):
                     mut.pop(str(df), None)
 
             elif sc_name == "S6_Single_Field_InBounds_Swap":
+                # Perturb one single field offset by +8..+20 bytes (still valid syntax and in-bounds):
+                # first 25 trials touch a Stage 4 pinned anchor in client.dll; last 25 touch an unpinned engine2.dll field.
                 if trial < 25:
                     _, cls, fld = REQUIRED_SCHEMA_ANCHORS[trial % len(REQUIRED_SCHEMA_ANCHORS)]
                     old_v = parsed_ref["client_dll.json"]["client.dll"]["classes"][cls]["fields"][fld]
@@ -821,7 +842,8 @@ def evaluate_schemaguard() -> Dict[str, Any]:
             "stage_breakdown_unattended": stage_counts,
         })
 
-    # Stage 4 Post-Signoff Build-Pin Evaluation across all 41 GT-clean upstream builds (18 Train + 23 Test)
+    # Stage 4 post-signoff pin check across all 41 GT-clean upstream builds (18 train + 23 test):
+    # verify zero false positives when self-pinned, and verify forged build-number replays fail Stage 4.
     gt_clean_upstream_41 = clean_train_18 + clean_test_23
     stage4_self_pin_fp = 0
     stage4_forged_caught = 0
@@ -831,6 +853,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
         ok_m, _, _ = verify_dump_bytes_dict(rm, th, pinned_digest=dig_bn, require_schemas=True)
         if not ok_m:
             stage4_self_pin_fp += 1
+        # Replay an older dump with a forged build_number=14202 against Build 14202's pinned digest.
         forged = dict(rm)
         inf = json.loads(forged["info.json"].decode("utf-8"))
         inf["build_number"] = 14202
@@ -839,6 +862,7 @@ def evaluate_schemaguard() -> Dict[str, Any]:
         if not ok_r and st_r == "Stage4_PostSignoffPin":
             stage4_forged_caught += 1
 
+    # Measure full 22-file verification wall latency over 30 repetitions on Build 14202.
     lat_ms = []
     for _ in range(30):
         t0 = time.perf_counter()
@@ -901,9 +925,8 @@ def evaluate_schemaguard() -> Dict[str, Any]:
     }
 
 
-# ==============================================================================
-# Host OS DMA-Remapping Policy Census (Native Win32 ctypes: ACPI + NT + cfgmgr32)
-# ==============================================================================
+# Host OS DMA-remapping policy census (Win32 ctypes: ACPI + NT + cfgmgr32)
+# Standard Windows GUID and DEVPROPKEY layouts from WDK `devpropdef.h`.
 class _GUID(ctypes.Structure):
     _fields_ = [
         ("Data1", wintypes.DWORD),
@@ -921,6 +944,9 @@ def _make_guid(d1: int, d2: int, d3: int, b8: List[int]) -> _GUID:
     return _GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*b8))
 
 
+# WDK `devpkey.h` property keys queried via CM_Get_DevNode_PropertyW:
+#   DEVPKEY_Device_DmaRemappingPolicy ({83da6326-97a6-4088-9453-a1923f573b29}, 18)
+#   DEVPKEY_Device_DeviceDesc / Service / Class / FriendlyName ({a45c254e-...}, 2/6/9/14)
 PKEY_DMA_REMAPPING_POLICY = _DEVPROPKEY(
     _make_guid(0x83DA6326, 0x97A6, 0x4088, [0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29]), 18
 )
@@ -937,11 +963,12 @@ PKEY_DEVICE_FRIENDLY = _DEVPROPKEY(
     _make_guid(0xA45C254E, 0xDF1C, 0x4EFD, [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0]), 14
 )
 
+# Restrict CM_Get_Device_ID_ListW to currently present devices under the "PCI" enumerator.
 CM_GETIDLIST_FILTER_ENUMERATOR = 0x00000001
 CM_GETIDLIST_FILTER_PRESENT = 0x00000100
 
 
-def query_host_dma_policy_once() -> Dict[str, Any]:
+def query_host_dma_policy_once(host_label: Optional[str] = None) -> Dict[str, Any]:
     """Read-only Windows host audit of ACPI IOMMU tables, Kernel DMA Protection, HVCI, and PCI remapping policies.
 
     Uses native Win32/NT/cfgmgr32 APIs via ctypes without elevating or modifying host state:
@@ -998,6 +1025,8 @@ def query_host_dma_policy_once() -> Dict[str, Any]:
             return int(i32_val.value)
         return None
 
+    # Partition enumerated PCI devices into root ports, CPU fabric/bridge nodes, and actual
+    # endpoints so endpoint opt-in counts are not inflated by host bridges.
     root_ports_policy2 = 0
     host_bridges = 0
     ep_policy2: List[str] = []
@@ -1025,13 +1054,21 @@ def query_host_dma_policy_once() -> Dict[str, Any]:
         elif is_fabric:
             host_bridges += 1
         else:
+            # Per WDK docs, policy == 2 indicates explicit driver DMA-remapping opt-in;
+            # None means the driver reported no opt-in property (not necessarily absence of IOMMU).
             if pol == 2:
                 ep_policy2.append(f"{cls}:{name} (svc={svc}, policy=2)")
             else:
                 ep_no_optin.append(f"{cls}:{name} (svc={svc}, policy={pol})")
 
+    if host_label:
+        resolved_platform = host_label
+    else:
+        win_build = getattr(sys.getwindowsversion(), "build", "unknown") if hasattr(sys, "getwindowsversion") else "unknown"
+        resolved_platform = f"{platform.system()} {platform.release()} (build {win_build}, {platform.machine()})"
+
     return {
-        "host_platform": "Lenovo Legion laptop (SUBSYS_17AA, AMD Ryzen 9 5900HX, 64 GiB RAM, RTX 3080 Laptop GPU, Win10 Pro 19045)",
+        "host_platform": resolved_platform,
         "amd_ivrs_bytes": ivrs_bytes,
         "intel_dmar_bytes": dmar_bytes,
         "kernel_dma_protection_active": kdp_enabled,
@@ -1049,12 +1086,18 @@ def query_host_dma_policy_once() -> Dict[str, Any]:
 
 def main() -> None:
     global UPSTREAM_GIT
-    ap = argparse.ArgumentParser(description="Non-circular SchemaGuard evaluation and Win32 DMA-remapping policy census.")
+    ap = argparse.ArgumentParser(description="Evaluate SchemaGuard on historical CS2 dumps and query host DMA-remapping policies.")
     ap.add_argument(
         "--upstream-git",
         type=pathlib.Path,
         default=UPSTREAM_GIT,
         help="Path to local git clone of upstream a2x/cs2-dumper (or set UPSTREAM_A2X_GIT env var).",
+    )
+    ap.add_argument(
+        "--host-label",
+        type=str,
+        default=None,
+        help="Optional label recorded under host_platform in the output JSON.",
     )
     args = ap.parse_args()
     UPSTREAM_GIT = args.upstream_git.resolve()
@@ -1065,7 +1108,7 @@ def main() -> None:
         )
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    print("[*] Running non-circular SchemaGuard evaluation against pre-annotated independent Ground Truth...")
+    print("[*] Running SchemaGuard evaluation against ground-truth build labels...")
     sg = evaluate_schemaguard()
     gt = sg["independent_ground_truth_upstream_59"]
     print(f"    Upstream Early Window (<=14166, n={gt['early_window_le_14166_total']}): "
@@ -1074,19 +1117,20 @@ def main() -> None:
     print(f"    Upstream Out-of-Sample Test (>=14168, n={gt['out_of_sample_test_ge_14168_total']}): "
           f"GT-Clean={gt['test_gt_clean_count']} (TN={gt['test_tn']}, FP={gt['test_fp']}), "
           f"GT-Corrupt={gt['test_gt_corrupt_count']} (TP={gt['test_tp_recurrence_of_early_alignment_invariant']}, FN={gt['test_fn']})")
-    print(f"    Separate Author C++20 Clean Rollbacks (n=5): FP={sg['separate_author_cpp20_rollbacks']['clean_full_schema_fp']}/5")
+    print(f"    Local C++20 Clean Rollbacks (n=5): FP={sg['separate_author_cpp20_rollbacks']['clean_full_schema_fp']}/5")
     print(f"    22-file verification latency (N=30): median {sg['latency_22_files_ms']['median']} ms (P95 {sg['latency_22_files_ms']['p95']} ms)")
 
     print("[*] Querying host Win32 cfgmgr32 DEVPKEY_Device_DmaRemappingPolicy census...")
     t0 = time.perf_counter()
-    ep = query_host_dma_policy_once()
+    ep = query_host_dma_policy_once(host_label=args.host_label)
     ep["single_scan_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
-    print(f"    {ep['host_platform']}: {ep['pcie_endpoints_optin_policy2_count']}/12 Policy=2 opt-in, "
-          f"{ep['pcie_endpoints_no_optin_policy_reported_count']}/12 report no opt-in policy ({ep['single_scan_ms']} ms)")
+    ep_tot = ep["pcie_endpoints_optin_policy2_count"] + ep["pcie_endpoints_no_optin_policy_reported_count"]
+    print(f"    {ep['host_platform']}: {ep['pcie_endpoints_optin_policy2_count']}/{ep_tot} Policy=2 opt-in, "
+          f"{ep['pcie_endpoints_no_optin_policy_reported_count']}/{ep_tot} report no opt-in policy ({ep['single_scan_ms']} ms)")
 
     out_json = OUT_DIR / "defense_eval_summary.json"
     out_json.write_text(json.dumps({"schema_guard": sg, "host_dma_policy_census": ep}, indent=2), encoding="utf-8")
-    print("[+] Saved non-circular evaluation summary ->", out_json)
+    print("[+] Saved defense evaluation summary ->", out_json)
 
 
 if __name__ == "__main__":
