@@ -51,11 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-
-# ---------------------------------------------------------------------------
 # Statistical helpers (stdlib only)
-# ---------------------------------------------------------------------------
-
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -124,11 +120,7 @@ def load_offsets_json(offsets_path: Optional[Path]) -> Dict[str, Dict[str, int]]
                 }
     return out
 
-
-# ---------------------------------------------------------------------------
 # Backend abstraction (Live MemProcFS/LeechCore vs. Mock for self-test)
-# ---------------------------------------------------------------------------
-
 class DmaBackend:
     """Minimal strictly read-only interface for FPGA DMA benchmarking."""
 
@@ -531,11 +523,7 @@ class MockDmaBackend(DmaBackend):
     ) -> List[bytes]:
         return [self.read_virt(pid, va, sz, nocache=nocache) for va, sz in requests]
 
-
-# ---------------------------------------------------------------------------
 # Experiment 1: Same-Host IOMMU / VT-d A/B Probe
-# ---------------------------------------------------------------------------
-
 def is_valid_pe_header(buf: bytes) -> bool:
     if len(buf) < 0x40 or buf[0:2] != b"MZ":
         return False
@@ -781,11 +769,7 @@ def render_ab_report(off_data: Dict[str, Any], on_data: Dict[str, Any], out_dir:
     )
     (out_dir / "iommu_ab_table.tex").write_text(tex, encoding="utf-8")
 
-
-# ---------------------------------------------------------------------------
 # Experiment 2: Hardware Transport Repeatability & Micro-Benchmark (N >= 30)
-# ---------------------------------------------------------------------------
-
 def run_dma_benchmark(
     backend: DmaBackend,
     device: str,
@@ -1063,11 +1047,7 @@ def run_dma_benchmark(
     (out_dir / "dma_bench_table.tex").write_text(tex, encoding="utf-8")
     return summary
 
-
-# ---------------------------------------------------------------------------
 # Experiment 3: Cross-Transport Semantic Consistency (Win32 RPM vs PCIe DMA)
-# ---------------------------------------------------------------------------
-
 def capture_win32_rpm_snapshot(
     process_name: str, offsets_map: Dict[str, Dict[str, int]]
 ) -> Dict[str, Any]:
@@ -1294,11 +1274,7 @@ def compare_rpm_vs_dma(rpm_snap: Dict[str, Any], dma_snap: Dict[str, Any], out_d
     (out_dir / "rpm_vs_dma_consistency.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     return report
 
-
-# ---------------------------------------------------------------------------
 # Experiment 4: Raw Physical x86-64 4-Level V2P Audit & Page-Residency Census
-# ---------------------------------------------------------------------------
-
 # Extracts the 4 KiB-aligned physical frame address (bits 51:12) from a 64-bit x86-64 page-table entry
 PTE_ADDR_MASK = 0x000FFFFFFFFFF000
 
@@ -1691,11 +1667,7 @@ def run_v2p_audit(
     (out_dir / "v2p_audit_tables.tex").write_text(tex, encoding="utf-8")
     return summary
 
-
-# ---------------------------------------------------------------------------
 # Built-in CI Self-Test (no hardware or external pip packages required)
-# ---------------------------------------------------------------------------
-
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="cs2_dma_selftest_") as td:
         root = Path(td)
@@ -1784,11 +1756,7 @@ def run_self_test() -> int:
     print("[PASS] benchmark_dma.py self-test passed (IOMMU A/B + repeatability + RPM/DMA + 4-level x86-64 V2P audit).")
     return 0
 
-
-# ---------------------------------------------------------------------------
 # CLI entrypoint
-# ---------------------------------------------------------------------------
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Read-only FPGA PCIe DMA evaluation & IOMMU A/B harness.")
     sub = p.add_subparsers(dest="cmd", required=True)
