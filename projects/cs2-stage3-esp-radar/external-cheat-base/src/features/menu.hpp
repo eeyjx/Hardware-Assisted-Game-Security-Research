@@ -25,7 +25,6 @@ namespace menu
         bool espEnabled = true;
         bool espWeapon = true;
         bool espFlashIndicator = false;
-        bool antiFlash = false;
         bool espViewAngle = true;
         bool espWallCheck = true;
         bool espSkeleton = true;
@@ -62,7 +61,6 @@ namespace menu
     inline bool espWallCheck = true;
     inline bool espSnaplines = false;
     inline bool espSkeleton = true;
-    inline bool antiFlash = false;
     inline bool grenadeESP = false;
     inline bool droppedWeaponESP = false;
 
@@ -102,7 +100,6 @@ namespace menu
         config.espEnabled = espEnabled;
         config.espWeapon = espWeapon;
         config.espFlashIndicator = espFlashIndicator;
-        config.antiFlash = antiFlash;
         config.espViewAngle = espViewAngle;
         config.espWallCheck = espWallCheck;
         config.espSkeleton = espSkeleton;
@@ -396,10 +393,6 @@ namespace menu
     {
         if (!sdl_renderer::menuVisible) {
             return;
-        }
-
-        if (!memory::WritesAllowed()) {
-            antiFlash = false;
         }
 
         const float dpiScale = sdl_renderer::getDpiScale();

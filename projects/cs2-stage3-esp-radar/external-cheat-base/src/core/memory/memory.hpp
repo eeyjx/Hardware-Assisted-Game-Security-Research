@@ -14,10 +14,8 @@
 namespace memory
 {
 	inline HANDLE gHandle = nullptr;
-	inline HANDLE gWriteHandle = nullptr;
 
 	inline uintptr_t pID = 0;
-	inline bool gWritesAllowed = false;
 
 	struct ReadMetrics
 	{
@@ -108,9 +106,6 @@ namespace memory
 	uintptr_t GetProcID(const wchar_t* process);
 	uintptr_t GetModuleBaseAddress(uintptr_t procID, const wchar_t* module);
 	void Close();
-	void SetWritesAllowed(bool allowed);
-	bool WritesAllowed();
-	bool TryWriteRaw(uintptr_t address, const void* buffer, size_t size);
 
 	template <typename T> bool TryRead(uintptr_t address, T& value)
 	{
@@ -145,13 +140,6 @@ namespace memory
 		T value{};
 		TryRead(address, value);
 		return value;
-	}
-
-	template <typename T> bool Write(uintptr_t address, T value)
-	{
-		static_assert(std::is_trivially_copyable_v<T>,
-			"Remote memory writes require a trivially copyable type");
-		return TryWriteRaw(address, &value, sizeof(T));
 	}
 
 	inline bool ReadRaw(uintptr_t address, void* buffer, size_t size)

@@ -134,11 +134,6 @@ int main(int argc, char* argv[])
         metricsBuildLabel = "unlabelled";
     }
 
-    memory::SetWritesAllowed(
-        hasArgument(
-            argc,
-            argv,
-            "--allow-memory-writes"));
     menu::loadPersistentSettings();
 
 #ifndef SHOW_CONSOLE
@@ -272,7 +267,7 @@ int main(int argc, char* argv[])
                     config.espEnabled ||
                         config.grenadeESP ||
                         config.droppedWeaponESP,
-                    config.antiFlash,
+                    false,
                     radarRate > 0 ? radarRate : 20
                 };
                 const int samplingRate =

@@ -1104,11 +1104,6 @@ void esp::updateEntities(const menu::RuntimeConfig& config)
         player_yaw = localEyeAngles.y;
     }
 
-    // Anti-flash: zero out flash duration on local player
-    if (config.antiFlash) {
-        memory::Write<float>(localPlayerPawn + cs2_dumper::schemas::client_dll::C_CSPlayerPawnBase::m_flFlashDuration, 0.0f);
-    }
-
     const auto updateNow = std::chrono::steady_clock::now();
     const uint64_t updateNowMs = steadyMilliseconds(updateNow);
     const bool radarSamplingEnabled = config.radarSnapshotEnabled();

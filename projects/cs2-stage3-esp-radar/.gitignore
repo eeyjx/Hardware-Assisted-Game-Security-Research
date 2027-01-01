@@ -12,7 +12,7 @@ manim_video
 build*
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
-# 保留 SDL2 vendor 库文件
+# Keep vendored SDL2 libraries
 !external-cheat-base/vendor/SDL2/lib/
 # Mono auto generated files
 mono_crash.*
@@ -22,7 +22,7 @@ imgui.ini
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
-# 排除根目录的x64/x86，但保留vendor下的
+# Ignore root x64/x86 build dirs while keeping vendor libs
 /x64/
 /x86/
 [Ww][Ii][Nn]32/

@@ -13,57 +13,8 @@ namespace
 
 void memory::Close()
 {
-	closeHandle(gWriteHandle);
 	closeHandle(gHandle);
 	pID = 0;
-}
-
-void memory::SetWritesAllowed(bool allowed)
-{
-	gWritesAllowed = allowed;
-	if (!allowed) {
-		closeHandle(gWriteHandle);
-	}
-}
-
-bool memory::WritesAllowed()
-{
-	return gWritesAllowed;
-}
-
-bool memory::TryWriteRaw(
-	uintptr_t address,
-	const void* buffer,
-	size_t size)
-{
-	if (!gWritesAllowed ||
-		pID == 0 ||
-		address == 0 ||
-		!buffer ||
-		size == 0) {
-		return false;
-	}
-
-	if (!gWriteHandle) {
-		gWriteHandle = OpenProcess(
-			PROCESS_QUERY_LIMITED_INFORMATION |
-			PROCESS_VM_WRITE |
-			PROCESS_VM_OPERATION,
-			FALSE,
-			static_cast<DWORD>(pID));
-		if (!gWriteHandle) {
-			return false;
-		}
-	}
-
-	SIZE_T bytesWritten = 0;
-	return WriteProcessMemory(
-			gWriteHandle,
-			reinterpret_cast<LPVOID>(address),
-			buffer,
-			size,
-			&bytesWritten) &&
-		bytesWritten == size;
 }
 
 uintptr_t memory::GetProcID(const wchar_t* process)
